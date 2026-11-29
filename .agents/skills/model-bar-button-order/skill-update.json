@@ -1,0 +1,6 @@
+{
+  "repository": "https://github.com/EthanSK/codex-model-bar",
+  "branch": "main",
+  "path": ".agents/skills/model-bar-button-order",
+  "distribution": "git-or-copy"
+}
