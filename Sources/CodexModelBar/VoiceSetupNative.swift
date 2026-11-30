@@ -5,6 +5,7 @@ import CodexModelBarCore
 import CodexNativeControls
 
 final class VoiceSetupNative {
+    struct Refusal: Error { let reason: String }
     let bounds: CGRect
     private(set) var composer: AXUIElement
     private var button: AXUIElement
@@ -19,20 +20,22 @@ final class VoiceSetupNative {
     private let draft: String
     private var baseline: VoiceSetupOperation.Reading?
     private(set) var selection: CurrentSelection?
+    private(set) var identityRefusal: String?
 
-    init?(request: VoiceSetupRequest, models: [CodexModel], codex: NSRunningApplication, started: TimeInterval) {
+    init(request: VoiceSetupRequest, models: [CodexModel], codex: NSRunningApplication, started: TimeInterval) throws {
         let app = AXUIElementCreateApplication(codex.processIdentifier)
         AXUIElementSetMessagingTimeout(app, 0.4)
-        guard request.isCurrent, HChatVoiceIdentity.matches(request.identityRequest),
-              let call = VoiceSpeedRequest.Call(request.callToken), call.pid == codex.processIdentifier,
+        guard request.isCurrent else { throw Refusal(reason: "invalid-or-expired") }
+        if let reason = HChatVoiceIdentity.observe(request.identityRequest).refusalReason { throw Refusal(reason: reason) }
+        guard let call = VoiceSpeedRequest.Call(request.callToken), call.pid == codex.processIdentifier,
               codex.isActive, !Keyboard.userInteracted(since: started),
               let window: AXUIElement = AX.attribute(app, kAXFocusedWindowAttribute), AX.title(window) == request.chatTitle,
               let windows: [AXUIElement] = AX.attribute(app, kAXWindowsAttribute), windows.filter({ AX.title($0) == request.chatTitle }).count == 1,
-              let bounds = CodexWindowTracker.axFrame(window), let pane = CodexUI.exactConversation(in: window, title: request.chatTitle) else { return nil }
+              let bounds = CodexWindowTracker.axFrame(window), let pane = CodexUI.exactConversation(in: window, title: request.chatTitle) else { throw Refusal(reason: "call-or-pane-unavailable") }
         let located = CodexUI.Cache.current(window: window, models: models, forceRefresh: true)
         guard let composer = located.composer, let button = located.modelButton,
               CodexUI.isInConversation(composer, pane: pane), CodexUI.isInConversation(button, pane: pane),
-              let draft = CodexUI.composerText(composer) else { return nil }
+              let draft = CodexUI.composerText(composer) else { throw Refusal(reason: "call-or-pane-unavailable") }
         self.request = request; self.models = models; self.codex = codex; self.started = started
         self.app = app; self.window = window; self.pane = pane; self.bounds = bounds
         self.composer = composer; self.button = button; self.buttonTitle = AX.title(button); self.draft = draft
@@ -51,8 +54,14 @@ final class VoiceSetupNative {
     }
 
     private func boundCallCurrent() -> Bool {
-        fastCurrent() && HChatVoiceIdentity.matches(request.identityRequest) && fastCurrent()
+        fastCurrent() && identityMatches() && fastCurrent()
             && CodexUI.exactConversation(in: window, title: request.chatTitle).map { CFEqual($0, pane) } == true
+    }
+
+    private func identityMatches() -> Bool {
+        let observation = HChatVoiceIdentity.observe(request.identityRequest)
+        if identityRefusal == nil { identityRefusal = observation.refusalReason }
+        return observation == .matching
     }
 
     private func refresh() -> CurrentSelection? {
@@ -115,14 +124,14 @@ final class VoiceSetupNative {
         guard let selection = refresh(), selection.modelID == model,
               let target = models.first(where: { $0.id == model }) else { return false }
         return ReasoningSwitcher.selectOwnedVoiceEffort(effort, model: target, selection: selection,
-            composer: composer, codex: codex, owns: { self.ownsDraft() && HChatVoiceIdentity.matches(self.request.identityRequest) && self.ownsDraft() })
+            composer: composer, codex: codex, owns: { self.ownsDraft() && self.identityMatches() && self.ownsDraft() })
     }
 
     private func selectSpeed(_ tier: ResponseSpeed) -> Bool {
         guard refresh() != nil else { return false }
         switch CodexSpeedMenu.select(tier, in: window, trigger: { self.trigger() }, readOnly: false,
             ownsComposer: { self.ownsDraft() }, maySelect: {
-                HChatVoiceIdentity.matches(self.request.identityRequest) && self.ownsDraft()
+                self.identityMatches() && self.ownsDraft()
             }, stillCurrent: { self.request.isCurrent }) {
         case .applied, .alreadySelected: return true
         case .refused: return false

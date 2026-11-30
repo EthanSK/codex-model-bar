@@ -77,11 +77,15 @@ final class ModelSwitcher {
         busy = true
         let started = ProcessInfo.processInfo.systemUptime
         AX.enqueueAction {
-            guard let controls = VoiceSetupNative(request: request, models: models, codex: codex, started: started) else {
-                DispatchQueue.main.async { self.busy = false; completion(VoiceSetupReceipt(request, reason: "call-or-pane-unavailable"), nil, nil, nil) }
+            let controls: VoiceSetupNative
+            do { controls = try VoiceSetupNative(request: request, models: models, codex: codex, started: started) }
+            catch {
+                let reason = (error as? VoiceSetupNative.Refusal)?.reason ?? "call-or-pane-unavailable"
+                DispatchQueue.main.async { self.busy = false; completion(VoiceSetupReceipt(request, reason: reason), nil, nil, nil) }
                 return
             }
-            let receipt = VoiceSetupOperation.run(request, models: models, controls: controls.controls)
+            var receipt = VoiceSetupOperation.run(request, models: models, controls: controls.controls)
+            if receipt.result == .refused, let reason = controls.identityRefusal { receipt.reason = reason }
             DispatchQueue.main.async { self.busy = false; completion(receipt, controls.bounds, controls.composer, controls.selection) }
         }
     }

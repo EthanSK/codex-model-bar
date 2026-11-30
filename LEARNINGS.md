@@ -1,5 +1,9 @@
 # Learnings
 
+## 1.3.1: unknown call identity is not proof of replacement
+
+The public H Chat identity receipt can be unknown during navigation/readiness. Only a correlated, confirmed active receipt with a valid different thread/call/PID token proves a different call. Keep unknown, inactive and unavailable evidence distinct in Voice setup refusals while all remain ineligible for selection. The old speed-only `matches` adapter still permits only the exact confirmed active token. This diagnostic distinction does not solve duplicate-title ownership or establish why a startup input guard cancelled.
+
 ## 1.3.0: inspect an exact new Voice chat before changing its model
 
 The model-and-speed setup protocol uses the existing native model picker, reasoning commands and Speed menu. Inspect supplies canonical model, reasoning and speed; apply must match all three before-state values; verify is read-only. Resolve latest supported Sol from the catalogue, preserve reasoning or refuse before selecting, and keep the same deadline across phases. Never replay an uncertain native choice or present old after-fields as a new observation.

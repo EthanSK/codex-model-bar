@@ -1,3 +1,4 @@
+// Owns the installed speed relay and H Chat's public identity parser, shared by exact-call Voice setup. — GPT-6.1 Sol
 import ApplicationServices
 import AppKit
 import CoreFoundation
@@ -163,17 +164,36 @@ final class VoiceSpeedCommand {
 }
 
 enum HChatVoiceIdentity {
+    /// Unknown identity previously collapsed into generic refusals. Only a confirmed different active token proves "call changed".
+    /// Found and fixed by GPT-6.1 Sol.
+    enum Observation: Equatable {
+        case matching, differentCall, inactive, unknown, unavailable
+
+        var refusalReason: String? {
+            switch self {
+            case .matching: return nil
+            case .differentCall: return "call-changed"
+            case .inactive: return "call-inactive"
+            case .unknown: return "call-identity-unknown"
+            case .unavailable: return "call-identity-unavailable"
+            }
+        }
+    }
+
+    /// Keep the speed-only protocol's strict boolean contract. — GPT-6.1 Sol
+    static func matches(_ request: VoiceSpeedRequest) -> Bool { observe(request) == .matching }
+
     /// Call H Chat's public read-only command without depending on its private mailbox. — GPT-6.2 Sol
-    static func matches(_ request: VoiceSpeedRequest) -> Bool {
+    static func observe(_ request: VoiceSpeedRequest) -> Observation {
         guard request.isCurrent, let expected = VoiceSpeedRequest.Call(request.callToken),
               let bundle = Bundle(url: HChatShowVoice.installedApp),
-              bundle.bundleIdentifier == "com.ethansk.HeyChat", let executable = bundle.executableURL else { return false }
+              bundle.bundleIdentifier == "com.ethansk.HeyChat", let executable = bundle.executableURL else { return .unavailable }
         let id = UUID()
         let envelope: [String: Any] = [
             "version": 1, "id": id.uuidString, "expiresAt": Date().timeIntervalSince1970 + 5,
             "operation": "voice.identity", "arguments": [:]
         ]
-        guard let data = try? JSONSerialization.data(withJSONObject: envelope) else { return false }
+        guard let data = try? JSONSerialization.data(withJSONObject: envelope) else { return .unavailable }
         let process = Process(), input = Pipe(), output = Pipe()
         let completion = DispatchSemaphore(value: 0)
         process.executableURL = executable
@@ -188,18 +208,32 @@ enum HChatVoiceIdentity {
             try input.fileHandleForWriting.close()
         } catch {
             if process.isRunning { process.terminate() }
-            return false
+            return .unavailable
         }
         guard completion.wait(timeout: .now() + min(2, max(0, request.remaining))) == .success else {
             if process.isRunning { process.terminate() }
-            return false
+            return .unavailable
         }
         guard process.terminationStatus == 0,
-              let bytes = try? output.fileHandleForReading.read(upToCount: 4_096),
+              let bytes = try? output.fileHandleForReading.read(upToCount: 4_096) else { return .unavailable }
+        let observation = classify(bytes, id: id, expected: expected)
+        return request.isCurrent ? observation : .unavailable
+    }
+
+    /// Decode the actual public receipt; only a confirmed active different token proves replacement. — GPT-6.1 Sol
+    static func classify(_ bytes: Data, id: UUID, expected: VoiceSpeedRequest.Call) -> Observation {
+        guard bytes.count <= 4_096,
               let reply = try? JSONDecoder().decode(IdentityReceipt.self, from: bytes),
-              reply.version == 1, reply.id == id, reply.state == "confirmed", reply.result.status == "active",
-              let token = reply.result.call, VoiceSpeedRequest.Call(token) == expected else { return false }
-        return request.isCurrent
+              reply.version == 1, reply.id == id else { return .unavailable }
+        guard reply.state == "confirmed" else { return reply.state == "unknown" ? .unknown : .unavailable }
+        switch reply.result.status {
+        case "active":
+            guard let token = reply.result.call, let call = VoiceSpeedRequest.Call(token) else { return .unavailable }
+            return call == expected ? .matching : .differentCall
+        case "inactive": return reply.result.call == nil ? .inactive : .unavailable
+        case "unknown": return .unknown
+        default: return .unavailable
+        }
     }
 
     struct IdentityReceipt: Decodable {

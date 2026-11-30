@@ -37,6 +37,8 @@ H Chat owns new-call detection, exact thread navigation, unique-title validation
 
 Every receipt echoes `requestId`, `callToken`, `expiresAtMs` and `phase`. Observations are optional on `refused`. An uncertain native action clears unknown after-fields instead of presenting the pre-action state as a current readback. `reason` is a bounded internal diagnostic code; failed/uncertain apply is terminal, without replay or automatic rollback.
 
+From build 63, identity refusals distinguish `call-identity-unknown`, `call-identity-unavailable`, `call-inactive`, and `call-changed`. Only a correlated, confirmed active valid different token produces `call-changed`. None permits a selection. The legacy speed-only strict boolean identity check remains compatible. These reasons do not replace the exact-pane or duplicate-title guards.
+
 Successful receipts include `beforeModel`, `beforeReasoning`, `beforeSpeed`, `afterModel`, `afterReasoning`, `selectedSpeed`, `displaySpeed`, and `resolvedModel`. Reasoning must remain identical across all phases. `effectiveFirstTurn` is always `unverified`: selecting a model applies to subsequent turns and does not establish what answered the opening Voice turn.
 
 Codex's normal native speed setter can also remember that tier for future chats. `nativeSpeedDefaultMayChange` is true when a native speed choice was attempted, or an apply transport outcome is unknown. This route does not borrow an empty draft, create a window, prepare/restore defaults or proactively write a global model configuration.
