@@ -65,6 +65,27 @@ final class ModelSwitcher {
     // The updater waits for the same operation boundary as normal model requests.
     var isBusy: Bool { busy }
 
+    /// Exact-call setup shares the ordinary picker, with an additional ownership check before its keys. — GPT-6.1 Sol
+    struct Ownership {
+        let owns: (AXUIElement, AXUIElement) -> Bool
+        let mayChoose: () -> Bool
+    }
+
+    func setupVoice(_ request: VoiceSetupRequest, models: [CodexModel], codex: NSRunningApplication,
+                    completion: @escaping (VoiceSetupReceipt, CGRect?, AXUIElement?, CurrentSelection?) -> Void) {
+        guard !busy else { completion(VoiceSetupReceipt(request, reason: "busy"), nil, nil, nil); return }
+        busy = true
+        let started = ProcessInfo.processInfo.systemUptime
+        AX.enqueueAction {
+            guard let controls = VoiceSetupNative(request: request, models: models, codex: codex, started: started) else {
+                DispatchQueue.main.async { self.busy = false; completion(VoiceSetupReceipt(request, reason: "call-or-pane-unavailable"), nil, nil, nil) }
+                return
+            }
+            let receipt = VoiceSetupOperation.run(request, models: models, controls: controls.controls)
+            DispatchQueue.main.async { self.busy = false; completion(receipt, controls.bounds, controls.composer, controls.selection) }
+        }
+    }
+
     /// Starts a switch. `completion` runs on the main thread.
     func switchModel(to target: CodexModel, allModels: [CodexModel], codex: NSRunningApplication,
                      enableUltrafast: Bool = false, completion: @escaping (Result) -> Void) {
@@ -149,14 +170,7 @@ final class ModelSwitcher {
                 && CodexUI.isInConversation(composer, pane: pane) && CodexUI.composerText(composer) == draft
         }
         func trigger() -> AXUIElement? {
-            func matches(_ node: AXUIElement) -> Bool {
-                guard AX.role(node) == kAXPopUpButtonRole as String else { return false }
-                let title = AX.title(node)
-                return title == modelTitle || title == "Select effort"
-            }
-            if matches(button), CodexUI.isInConversation(button, pane: pane) { return button }
-            let buttons = AX.all(in: pane, limit: 2_000, where: matches)
-            return buttons.count == 1 ? buttons.first : nil
+            CodexUI.speedMenuButton(original: button, title: modelTitle, pane: pane)
         }
         let result = CodexSpeedMenu.select(speed, in: window, trigger: trigger, readOnly: request.verifyOnly == true,
                                            ownsComposer: ownsComposer, maySelect: {
@@ -183,8 +197,9 @@ final class ModelSwitcher {
         }
     }
 
-    private static func performSwitch(to target: CodexModel, allModels: [CodexModel], codex: NSRunningApplication,
-                                      attempt: String, retriesRemaining: Int = 1, enableUltrafast: Bool = false) -> Result {
+    static func performSwitch(to target: CodexModel, allModels: [CodexModel], codex: NSRunningApplication,
+                              attempt: String, retriesRemaining: Int = 1, enableUltrafast: Bool = false,
+                              ownership: Ownership? = nil) -> Result {
         let pid = codex.processIdentifier
         // Step 1: current model and message box.
         let switchStartedAt = ProcessInfo.processInfo.systemUptime
@@ -208,9 +223,15 @@ final class ModelSwitcher {
             Log.info("model-switch phase=locate-failed \(CodexUI.lookupDiagnostic)")
             return .failed("model button or message box not found (no chat composer on screen?)")
         }
+        func ownsTarget() -> Bool { ownership?.owns(window, composer) ?? true }
+        func closeOwnedMenu() {
+            closeMenuIfOpen(composer: composer, pid: pid, owns: ownsTarget)
+        }
+        guard ownsTarget() else { return .failed("voice-composer-changed") }
         Log.info("model-switch attempt=\(attempt) phase=located composer=\(CodexUI.identity(composer)) button=\(CodexUI.identity(button)) scopes=[\(located.scopeAncestors.map(CodexUI.identity).joined(separator: ","))]")
         func canFocus() -> Bool {
             !Keyboard.userInteracted(since: switchStartedAt)
+                && ownsTarget()
                 && AX.focusedWindow(pid: pid).map { CFEqual($0, window) } == true
                 && AX.role(composer) == kAXTextAreaRole as String
         }
@@ -231,11 +252,11 @@ final class ModelSwitcher {
         if menu == nil {
             Log.info("model-switch phase=open-menu shortcut=control-command-m")
             let focusingAt = ProcessInfo.processInfo.systemUptime
-            guard focus(composer, pid: pid) else { return .failed("could not focus the message box") }
+            guard ownsTarget(), focus(composer, pid: pid, owns: ownsTarget) else { return .failed("could not focus the message box") }
             // Ethan requested the previously working inline route with a short pause,
             // without the unverified dropdown adapter (task 01a0d315-7d5e-7be0-bc08-80626ca0729b).
             usleep(37_500)
-            guard !Keyboard.userInteracted(since: focusingAt), isFocused(composer, pid: pid) else {
+            guard ownsTarget(), !Keyboard.userInteracted(since: focusingAt), isFocused(composer, pid: pid) else {
                 return .cancelledForTyping
             }
             guard Keyboard.pressUnlessTyping(Keyboard.m, flags: [.maskControl, .maskCommand], pid: pid) else {
@@ -246,7 +267,7 @@ final class ModelSwitcher {
         guard let menu else {
             // Only close this composer's menu while it still owns keyboard focus.
             Log.info("model-switch attempt=\(attempt) phase=menu-not-found miss=\(CodexUI.lastMenuMiss)") // Read before closeMenuIfOpen overwrites it.
-            closeMenuIfOpen(composer: composer, pid: pid)
+            closeOwnedMenu()
             return .failed("Codex's /model menu did not open")
         }
 
@@ -254,17 +275,17 @@ final class ModelSwitcher {
         // and focus checks below still protect the draft.
         let readyAt = ProcessInfo.processInfo.systemUptime
         usleep(SpeedShortcut.commandStepDelay) // All toolbar text routes use the same 100 ms after input focus; keep the model menu's own typing route (Ethan, 2026-10-31).
-        guard !Keyboard.userInteracted(since: readyAt) else { return .cancelledForTyping }
+        guard ownsTarget(), !Keyboard.userInteracted(since: readyAt) else { return .cancelledForTyping }
 
         // Always use the previously working typed search. Ethan rejected picker
         // selection experiments; keep the pauses on this path (task 01a0d315-7d5e-7be0-bc08-80626ca0729b).
         guard let query = searchQuery(for: target) else {
-            closeMenuIfOpen(composer: composer, pid: pid)
+            closeOwnedMenu()
             return .failed("cannot search for \(target.id)")
         }
         let searchInput = menu.searchInput ?? composer
         guard isFocused(searchInput, pid: pid) else {
-            closeMenuIfOpen(composer: composer, pid: pid)
+            closeOwnedMenu()
             return .failed("message box lost focus before searching")
         }
         guard let before = CodexUI.composerText(composer) else {
@@ -278,23 +299,23 @@ final class ModelSwitcher {
         } // Do not append to an existing popup query or alter the user's chat draft.
         let searchStartedAt = ProcessInfo.processInfo.systemUptime
         var typed = ""
-        let retryAfterPanelLoss: (() -> Result)? = retriesRemaining > 0 ? {
+        let retryAfterPanelLoss: (() -> Result)? = retriesRemaining > 0 && ownership == nil ? {
             performSwitch(to: target, allModels: allModels, codex: codex, attempt: attempt, retriesRemaining: 0,
                           enableUltrafast: enableUltrafast)
         } : nil
         for character in query {
-            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+            guard ownsTarget(), NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
                   !Keyboard.userInteracted(since: searchStartedAt),
                   (menu.searchInput == nil || AX.isFocused(searchInput) || CodexUI.searchHasFocus(searchInput, pid: pid)) else {
                 return abandonSearch(typed, before: before, composer: composer, pid: pid, searchInput: searchInput,
                                      since: searchStartedAt, result: .failed("message box lost focus while searching"),
                                      window: window, models: allModels, allowPanelRecovery: true,
-                                     retryAfterPanelLoss: retryAfterPanelLoss)
+                                     retryAfterPanelLoss: retryAfterPanelLoss, ownership: ownership)
             }
             guard Keyboard.typeUnlessTyping(character, pid: pid) else {
                 return abandonSearch(typed, before: before, composer: composer, pid: pid, searchInput: searchInput,
                                      since: searchStartedAt, result: .cancelledForTyping,
-                                     window: window, models: allModels, retryAfterPanelLoss: nil)
+                                     window: window, models: allModels, retryAfterPanelLoss: nil, ownership: ownership)
             }
             typed.append(character)
             usleep(8_000)
@@ -304,7 +325,7 @@ final class ModelSwitcher {
         // A recent preset can name the right model but restore its saved speed and reasoning.
         // Require a catalogue hit and keep the existing exact-model guard for visible results.
         let matchingMenu = poll(timeout: 1.5) { () -> CodexUI.ModelMenu? in
-            guard let menu = CodexUI.modelMenu(near: composer), !menu.matching.isEmpty,
+            guard ownsTarget(), let menu = CodexUI.modelMenu(near: composer), !menu.matching.isEmpty,
                   CFEqual(menu.searchInput ?? composer, searchInput) else { return nil }
             let entries = menu.recent + menu.matching
             guard CurrentModelMatcher.searchResultsOnlyMatch(target.id, titles: entries.map(CodexUI.modelMenuEntryTitle), among: allModels)
@@ -317,12 +338,12 @@ final class ModelSwitcher {
             return abandonSearch(typed, before: before, composer: composer, pid: pid, searchInput: searchInput,
                                  since: searchStartedAt, result: .failed("\(target.displayName) is not in Codex's /model menu"),
                                  window: window, models: allModels, allowPanelRecovery: true,
-                                 retryAfterPanelLoss: retryAfterPanelLoss)
+                                 retryAfterPanelLoss: retryAfterPanelLoss, ownership: ownership)
         }
-        guard !Keyboard.userInteracted(since: searchStartedAt) else {
+        guard ownsTarget(), !Keyboard.userInteracted(since: searchStartedAt) else {
             return abandonSearch(typed, before: before, composer: composer, pid: pid, searchInput: searchInput,
                                  since: searchStartedAt, result: .cancelledForTyping,
-                                 window: window, models: allModels, retryAfterPanelLoss: nil)
+                                 window: window, models: allModels, retryAfterPanelLoss: nil, ownership: ownership)
         }
         // The readiness read just proved the target menu; check keyboard ownership before Return.
         guard isFocused(searchInput, pid: pid) else {
@@ -330,13 +351,14 @@ final class ModelSwitcher {
             return abandonSearch(typed, before: before, composer: composer, pid: pid, searchInput: searchInput,
                                  since: searchStartedAt, result: .failed("Codex's /model menu closed before choosing"),
                                  window: window, models: allModels, allowPanelRecovery: true,
-                                 retryAfterPanelLoss: retryAfterPanelLoss)
+                                 retryAfterPanelLoss: retryAfterPanelLoss, ownership: ownership)
         }
         func isSelected(_ row: AXUIElement) -> Bool {
             (AX.attribute(row, kAXSelectedAttribute) as Bool?) == true
         }
         func menuStillOwnsKeys() -> Bool {
             !Keyboard.userInteracted(since: searchStartedAt)
+                && ownsTarget()
                 && AX.focusedWindow(pid: pid).map { CFEqual($0, window) } == true
                 && isFocused(searchInput, pid: pid)
         }
@@ -356,14 +378,14 @@ final class ModelSwitcher {
                 ? .cancelledForTyping : .failed("Could not highlight the matching model without restoring a recent preset")
             return abandonSearch(typed, before: before, composer: composer, pid: pid, searchInput: searchInput,
                                  since: searchStartedAt, result: result, window: window, models: allModels,
-                                 retryAfterPanelLoss: nil)
+                                 retryAfterPanelLoss: nil, ownership: ownership)
         }
         Log.info("choosing catalogue result for '\(query)' with Return")
         let chosenAt = ProcessInfo.processInfo.systemUptime
-        guard Keyboard.pressUnlessTyping(Keyboard.returnKey, pid: pid) else {
+        guard ownsTarget(), ownership?.mayChoose() ?? true, ownsTarget(), Keyboard.pressUnlessTyping(Keyboard.returnKey, pid: pid) else {
             return abandonSearch(typed, before: before, composer: composer, pid: pid, searchInput: searchInput,
                                  since: searchStartedAt, result: .cancelledForTyping,
-                                 window: window, models: allModels, retryAfterPanelLoss: nil)
+                                 window: window, models: allModels, retryAfterPanelLoss: nil, ownership: ownership)
         }
         if !enableUltrafast { return .requested } // Ethan rejected blocking verification; do not restore final model/draft polling or post-choice Backspace cleanup for ordinary buttons (task 01a0d315-7d5e-7be0-bc08-80626ca0729b).
         let confirmed = CodexUI.confirmSelection(modelID: target.id, original: located, window: window,
@@ -473,14 +495,16 @@ final class ModelSwitcher {
                                       pid: pid_t, searchInput: AXUIElement, since started: TimeInterval, result: Result,
                                       window: AXUIElement, models: [CodexModel],
                                       allowPanelRecovery: Bool = false,
-                                      retryAfterPanelLoss: (() -> Result)?) -> Result {
+                                      retryAfterPanelLoss: (() -> Result)?, ownership: Ownership? = nil) -> Result {
+        func owns() -> Bool { ownership?.owns(window, composer) ?? true }
+        guard owns() else { return .failed("voice-composer-changed", searchLeft: typed.isEmpty ? nil : typed) }
         if !CFEqual(searchInput, composer) {
             if !Keyboard.userInteracted(since: started), isFocused(searchInput, pid: pid) {
-                closeMenuIfOpen(composer: composer, pid: pid)
+                closeMenuIfOpen(composer: composer, pid: pid, owns: owns)
             }
             return result // The query belongs to the popup; never Backspace into a restored chat draft or retry in another input.
         }
-        if allowPanelRecovery,
+        if ownership == nil, allowPanelRecovery,
            !Keyboard.userInteracted(since: started),
            NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
            let owner = AX.keyboardOwnerPID(), owner != pid,
@@ -514,12 +538,12 @@ final class ModelSwitcher {
                 }
             }
         }
-        let cleanup = removeTyped(typed, before: before, composer: composer, pid: pid, since: started)
+        let cleanup = removeTyped(typed, before: before, composer: composer, pid: pid, since: started, owns: owns)
         Log.info("model-switch phase=cleanup result=\(cleanup)")
         if cleanup == .remaining {
             return markSearchLeft(typed, result)
         }
-        closeMenuIfOpen(composer: composer, pid: pid)
+        closeMenuIfOpen(composer: composer, pid: pid, owns: owns)
         return result
     }
 
@@ -528,7 +552,7 @@ final class ModelSwitcher {
     /// after it and nothing of the user's is touched). New hardware input prevents
     /// cleanup even when the user has since stopped typing or moved the caret.
     private static func removeTyped(_ typed: String, before: String, composer: AXUIElement,
-                                    pid: pid_t, since started: TimeInterval) -> ComposerText.CleanupState {
+                                    pid: pid_t, since started: TimeInterval, owns: () -> Bool = { true }) -> ComposerText.CleanupState {
         var now = CodexUI.composerText(composer)
         // Accessibility can lag a keystroke or two behind; give it a moment to settle.
         _ = waitUntil(timeout: 0.5) {
@@ -536,10 +560,10 @@ final class ModelSwitcher {
             return ComposerText.cleanupState(typed, before: before, after: now) != .unverified
         }
         let state = ComposerText.cleanupState(typed, before: before, after: now)
-        guard state == .remaining, isFocused(composer, pid: pid), !Keyboard.userInteracted(since: started)
+        guard owns(), state == .remaining, isFocused(composer, pid: pid), !Keyboard.userInteracted(since: started)
         else { return state }
         for _ in typed {
-            guard !Keyboard.userInteracted(since: started), isFocused(composer, pid: pid),
+            guard owns(), !Keyboard.userInteracted(since: started), isFocused(composer, pid: pid),
                   Keyboard.pressUnlessTyping(Keyboard.backspace, pid: pid)
             else { return ComposerText.cleanupState(typed, before: before, after: CodexUI.composerText(composer)) }
         }
@@ -556,21 +580,22 @@ final class ModelSwitcher {
 
     /// Closes the /model menu with Escape when it is still open. With an empty search,
     /// Escape only closes the menu; it never edits the message box.
-    private static func closeMenuIfOpen(composer: AXUIElement, pid: pid_t) {
+    private static func closeMenuIfOpen(composer: AXUIElement, pid: pid_t, owns: () -> Bool = { true }) {
         usleep(120_000)   // let Codex finish closing the menu after a successful pick
-        guard CodexUI.modelMenu(near: composer) != nil else { return }
+        guard owns(), CodexUI.modelMenu(near: composer) != nil else { return }
         guard Keyboard.pressUnlessTyping(Keyboard.escape, pid: pid) else { return }
         _ = waitUntil(timeout: 0.5) { CodexUI.modelMenu(near: composer) == nil }
     }
 
     /// Gives the message box keyboard focus and proves it.
-    private static func focus(_ composer: AXUIElement, pid: pid_t) -> Bool {
+    private static func focus(_ composer: AXUIElement, pid: pid_t, owns: () -> Bool = { true }) -> Bool {
+        guard owns() else { return false }
         if isFocused(composer, pid: pid) { return true }
         let app = AXUIElementCreateApplication(pid)
         if let focused: AXUIElement = AX.attribute(app, kAXFocusedUIElementAttribute),
            AX.role(focused) == kAXTextAreaRole as String { return false }
         return SpeedInputFocus.focus(composer, pid: pid, placeCaret: false, timeout: 0.6,
-                                     canFocus: { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid })
+                                     canFocus: { owns() && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid })
     }
 
     private static func isFocused(_ element: AXUIElement, pid: pid_t) -> Bool {

@@ -85,9 +85,9 @@ The slider and mouse deliberately keep native increase/decrease commands: these 
 
 While a Codex Voice call is live, a small round button follows Codex’s floating Voice controls. Click it to open the chat that owns the call. The button runs the same Show Voice command as H Chat’s spoken shortcut. H Chat identifies the live call independently of the sidebar and opens its chat in the running Codex app.
 
-Compatible H Chat builds can request Ultrafast from Model Bar after opening a new Voice chat. Model Bar checks the exact open composer, keeps its model and reasoning, and reads back the selected speed. H Chat handles restoring the ordinary default and asks Model Bar to verify the selection again. This selection can apply to later turns. The opening turn has already started or may already have completed.
+Model Bar 1.3.0 / build 62 lets compatible H Chat builds set up the exact new Voice chat with the latest supported GPT Sol and the requested speed. It inspects the current model, reasoning and speed first, preserves reasoning, and cancels if the chat or user selection changes. Turning off automatic Ultrafast keeps the inspected speed. Setup uses Codex's normal controls without an empty draft or extra window; Codex can also remember a native speed choice for future chats. The selection applies to subsequent turns and does not establish which model or speed answered the opening turn. See the [exact-call integration contract](docs/voice-setup.md). Live Voice acceptance of this new route remains unverified.
 
-Model Bar 1.2.89 can also accept an explicit Standard, Fast, or Ultrafast request from compatible H Chat builds for the current Voice chat. The available speeds depend on the selected model.
+An explicit Standard, Fast, or Ultrafast request keeps the current Voice chat's model. The available speeds depend on that model. The older speed-only integration remains compatible, including read-only verification.
 
 This button requires [H Chat](https://github.com/EthanSK/hello-chat) build 1054 or later in Applications. If the helper is missing, too old, or unable to identify the call, the bar shows a short notice.
 

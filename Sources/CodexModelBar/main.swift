@@ -4,6 +4,9 @@ import ApplicationServices
 if Array(CommandLine.arguments.dropFirst()) == [VoiceSpeedCommand.argument] {
     exit(VoiceSpeedCommand.runClient())
 }
+if Array(CommandLine.arguments.dropFirst()) == [VoiceSetupCommand.argument] {
+    exit(VoiceSetupCommand.runClient())
+}
 
 // Exercise the final bundle's actual loader without starting AX, login items,
 // keyboard routing, a toolbar or an update check on a build/test worker.

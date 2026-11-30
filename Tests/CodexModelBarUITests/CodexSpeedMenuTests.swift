@@ -3,6 +3,16 @@ import CodexModelBarCore
 @testable import CodexNativeControls
 
 final class CodexSpeedMenuTests: XCTestCase {
+    func testInspectionReadsEachNativeTierWithoutEnteringSubmenuOrSelecting() {
+        for tier in ResponseSpeed.allCases {
+            let fixture = Fixture(speed: tier.rawValue)
+            XCTAssertEqual(CodexSpeedMenu.inspect(fixture.menu), .selected(tier))
+            XCTAssertEqual(fixture.pressed, ["model", "model"])
+            XCTAssertEqual(fixture.selectionChecks, 0)
+            XCTAssertEqual(fixture.speed, tier.rawValue)
+        }
+    }
+
     func testVerifyOnlyReadsNativeUltrafastAndClosesTheMenu() {
         let fixture = Fixture(speed: "Ultrafast")
         XCTAssertEqual(CodexSpeedMenu.run(fixture.menu, speed: .ultrafast, readOnly: true), .alreadySelected)

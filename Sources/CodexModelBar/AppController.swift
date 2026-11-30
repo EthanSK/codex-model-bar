@@ -27,6 +27,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         guard let self else { reply(VoiceSpeedReceipt(request, reason: "bar-unavailable")); return }
         self.selectVoiceSpeed(request, reply: reply)
     }
+    private lazy var voiceSetupCommand = VoiceSetupCommand { [weak self] request, reply in
+        guard let self else { reply(VoiceSetupReceipt(request, reason: "bar-unavailable")); return }
+        self.setupVoice(request, reply: reply)
+    }
     private var updater: AppUpdater?
     /// The button beside Codex's floating Voice pill that reveals the live Voice chat. Independent of the bars: the pill floats over every app, so this follows it, not Codex's windows.
     private lazy var voiceChatJump = VoiceChatJump(codexApp: { [weak self] in self?.tracker.codexApp })
@@ -88,6 +92,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         tracker.start() // Click-to-focus was removed after unreliable live targeting; do not restore a guessed pane resolver (task 01a0d315-7d5e-7be0-bc08-80626ca0729b).
         voiceChatJump.start()
         voiceSpeedCommand.start()
+        voiceSetupCommand.start()
 
         registerLoginItemOnFirstLaunch()
         updateTrustStatus(prompt: true)
@@ -230,6 +235,50 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     }
 
     // MARK: - Switching
+
+    /// Publishes native canonical observations only to the exact focused window's visible bar. — GPT-6.1 Sol
+    private func setupVoice(_ request: VoiceSetupRequest, reply: @escaping (VoiceSetupReceipt) -> Void) {
+        guard request.isCurrent, AX.isTrusted, let call = VoiceSpeedRequest.Call(request.callToken),
+              let codex = tracker.codexApp, codex.processIdentifier == call.pid, codex.isActive else {
+            reply(VoiceSetupReceipt(request, reason: "codex-or-accessibility-unavailable")); return
+        }
+        guard !switcher.isBusy, !reasoningSwitcher.isBusy, !speedSwitcher.isBusy else {
+            reply(VoiceSetupReceipt(request, reason: "busy")); return
+        }
+        guard let focused = tracker.snapshot.focusedWindowID, bars[focused]?.panel.isVisible == true else {
+            reply(VoiceSetupReceipt(request, reason: "indicator-unavailable")); return
+        }
+        let started = ProcessInfo.processInfo.systemUptime
+        watcher.setSuspended(true)
+        barViews.forEach { $0.setBusySpeed(true) }
+        switcher.setupVoice(request, models: allModels, codex: codex) { [weak self] receipt, bounds, composer, selection in
+            guard let self else { reply(VoiceSetupReceipt(request, reason: "bar-unavailable")); return }
+            defer {
+                self.barViews.forEach { $0.setBusySpeed(false) }
+                self.watcher.setSuspended(false)
+                self.updater?.resumeIfIdle()
+            }
+            var receipt = receipt
+            guard receipt.result != .refused else { reply(receipt); return }
+            guard request.isCurrent, !Keyboard.userInteracted(since: started), codex.isActive,
+                  let bounds, let composer, let selection,
+                  selection.modelID == receipt.afterModel, selection.effort == receipt.afterReasoning,
+                  let speed = ResponseSpeed.allCases.first(where: { $0.rawValue.lowercased() == receipt.selectedSpeed }),
+                  let focusedID = self.tracker.snapshot.focusedWindowID,
+                  let matching = self.tracker.snapshot.taskWindow(matching: bounds), matching.id == focusedID,
+                  let bar = self.bars[focusedID], bar.panel.isVisible else {
+                receipt.result = .refused; receipt.reason = "indicator-unavailable"; reply(receipt); return
+            }
+            self.watcher.confirmVoiceSpeed(speed, composer: composer, title: request.chatTitle, model: selection)
+            bar.view.setCurrentSelection(selection)
+            bar.view.setCurrentSpeed(speed)
+            receipt.displaySpeed = bar.view.displayedSpeed?.rawValue.lowercased()
+            if receipt.displaySpeed != receipt.selectedSpeed {
+                receipt.result = .refused; receipt.reason = "indicator-unconfirmed"
+            }
+            reply(receipt)
+        }
+    }
 
     /// Confirms the exact post-launch selection and updates only its visible bar. — GPT-6.2 Sol
     private func selectVoiceSpeed(_ request: VoiceSpeedRequest, reply: @escaping (VoiceSpeedReceipt) -> Void) {

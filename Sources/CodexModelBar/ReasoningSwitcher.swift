@@ -41,6 +41,24 @@ final class ReasoningSwitcher {
     private var mouseGeneration = 0
     var isBusy: Bool { pendingCount > 0 }
 
+    /// Reuses change's directional native commands for an already bound Voice composer; ordinary best-effort controls are unchanged. — GPT-6.1 Sol
+    static func selectOwnedVoiceEffort(_ effort: String, model: CodexModel, selection: CurrentSelection,
+                                      composer: AXUIElement, codex: NSRunningApplication, owns: () -> Bool) -> Bool {
+        guard owns(), selection.modelID == model.id, let current = selection.effort,
+              let from = model.supportedEfforts.firstIndex(of: current),
+              let to = Request.select(effort, modelID: model.id).targetIndex(in: model, from: from),
+              let shortcuts = CodexShortcuts.reasoning() else { return false }
+        if from == to { return true }
+        guard SpeedInputFocus.focus(composer, pid: codex.processIdentifier, placeCaret: false, timeout: 0.6,
+                                    canFocus: { owns() && codex.isActive }) else { return false }
+        let steps = abs(to - from), shortcut = to > from ? shortcuts.increase : shortcuts.decrease
+        for step in 0..<steps {
+            guard owns(), Keyboard.pressUnlessTyping(shortcut.keyCode, flags: shortcut.flags, pid: codex.processIdentifier) else { return false }
+            if step < steps - 1 { usleep(150_000) } // Same user-confirmed directional-command cadence as change; no added settling delay.
+        }
+        return true // VoiceSetupOperation performs the separate native readback.
+    }
+
     /// As with speed release, cancel queued ratchets while allowing the admitted focus handoff to finish.
     func cancelMouseCommands() { mouseGeneration += 1 }
 

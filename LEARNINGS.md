@@ -1,5 +1,13 @@
 # Learnings
 
+## 1.3.0: inspect an exact new Voice chat before changing its model
+
+The model-and-speed setup protocol uses the existing native model picker, reasoning commands and Speed menu. Inspect supplies canonical model, reasoning and speed; apply must match all three before-state values; verify is read-only. Resolve latest supported Sol from the catalogue, preserve reasoning or refuse before selecting, and keep the same deadline across phases. Never replay an uncertain native choice or present old after-fields as a new observation.
+
+Both Voice endpoints use the same native popup-trigger owner, including Codex's remounted `Select effort` trigger. Keep this fallback when adding inspection rather than holding one AX button through opening and closing the popup. Inert state-machine and menu tests do not prove live Voice acceptance.
+
+Native existing-chat model selection updates that thread before the global model-default path. Native speed selection also remembers the tier for future chats in Codex. The new setup route uses that normal native behaviour without an empty draft, extra window or temporary-default transaction; legacy speed-only callers remain compatible.
+
 ## 1.2.89: use the existing Voice relay for all three speeds
 
 The Voice speed relay accepts the canonical names `standard`, `fast`, and `ultrafast`. Codex's config IDs are a separate concern owned by H Chat's defaults transaction. The bar checks the model catalogue for faster tiers and uses the exact native option without changing models. The receipt confirms the selected tier and indicator. A verify-only request does not choose a tier.
