@@ -81,14 +81,4 @@ if [[ "${1:-}" == "--no-install" ]]; then
 fi
 
 echo "==> Installing to $INSTALL_DIR"
-mkdir -p "$INSTALL_DIR"
-# Quit the running copy first so the binary can be replaced cleanly.
-pkill -x CodexModelBar 2>/dev/null && sleep 0.5 || true
-# Keep one rollback copy of the previous install.
-if [[ -d "$INSTALL_DIR/$APP_NAME.app" ]]; then
-  rm -rf "$OUT/previous.app"
-  mv "$INSTALL_DIR/$APP_NAME.app" "$OUT/previous.app"
-fi
-ditto "$APP" "$INSTALL_DIR/$APP_NAME.app"
-open -g "$INSTALL_DIR/$APP_NAME.app"
-echo "Installed and launched $INSTALL_DIR/$APP_NAME.app ($VERSION build $BUILD_NUMBER)"
+python3 "$ROOT/scripts/install-app.py" "$APP"
