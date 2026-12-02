@@ -166,7 +166,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         bar.view.onSelectEffort = { [weak self] effort in self?.changeEffort(to: effort, from: windowID) }
         bar.view.onCycleSpeed = { [weak self] in self?.changeSpeed(.cycle, from: windowID) }
         bar.view.onStatusClick = { [weak self] in self?.statusClicked() }
-        bar.view.menuProvider = { [weak self] in self?.makeMenu() ?? NSMenu() }
+        bar.view.menuProvider = { [weak self] in self?.makeMenu(for: windowID) ?? NSMenu() }
         bar.view.setCatalogModels(allModels)
         bar.view.setModels(visibleModels)
         bar.view.onSizeChange = { [weak self] in // Set after the first `setModels` so building a bar inside `layout` cannot restart it.
@@ -504,10 +504,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
 
     // MARK: - Right-click menu
 
-    private func makeMenu() -> NSMenu {
+    private func makeMenu(for windowID: CGWindowID) -> NSMenu {
         let menu = NSMenu()
-        let identity = NSMenuItem(title: "\(AppInfo.displayName) \(AppInfo.version)", action: nil, keyEquivalent: "")
-        identity.isEnabled = false
+        let identity = NSMenuItem(title: "\(AppInfo.displayName) \(AppInfo.version)", action: #selector(showToolbar(_:)), keyEquivalent: "")
+        identity.target = self
+        identity.representedObject = windowID
         menu.addItem(identity)
         menu.addItem(.separator())
 
@@ -555,6 +556,24 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         return menu
     }
 
+    /// Shows the normal controls in the existing toolbar that opened this menu. — GPT-6.1 Sol
+    @objc private func showToolbar(_ sender: NSMenuItem) {
+        guard let bar = toolbar(for: sender) else {
+            Log.info("toolbar-show result=unavailable")
+            return
+        }
+        bar.panel.orderFrontRegardless()
+        Log.info("toolbar-show panel=\(bar.panel.windowNumber) visible=\(bar.panel.isVisible)")
+    }
+
+    private func toolbar(for item: NSMenuItem) -> WindowBar? {
+        guard let windowID = item.representedObject as? CGWindowID,
+              tracker.snapshot.shouldShowToolbar,
+              tracker.snapshot.taskWindows.contains(where: { $0.id == windowID && !$0.isMostlyCovered }),
+              let bar = bars[windowID], bar.panel.isVisible else { return nil }
+        return bar
+    }
+
     @objc private func toggleModel(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String else { return }
         var hidden = Preferences.hiddenModelIDs
@@ -569,6 +588,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     @objc private func checkForUpdates() { updater?.checkForUpdates() }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
+        case #selector(showToolbar(_:)): return toolbar(for: item) != nil
         case #selector(checkForUpdates): return updater?.canCheck ?? false
         case #selector(toggleUpdateDownloads): return updater?.automaticChecks == true
         default: return true
