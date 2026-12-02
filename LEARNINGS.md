@@ -1,5 +1,13 @@
 # Learnings
 
+## Local installer staging and interrupted ownership
+
+The source installer uses Foundation's destination-volume replacement directory; verify its actual filesystem and resolved Applications boundaries rather than inferring them from a temporary-looking path. Its disposable directory fixtures include a real native allocation without invoking the production installer or replacing a running app.
+
+Interruption recovery records directory identities and holds one advisory lock. Prove the outgoing/current copies are owned before the normal process-stop callback runs; an unexpected current app must not be stopped merely to discover afterward that it cannot be restored. Never delete the remaining installed candidate when its original is missing. Keep partial unrecorded copies and foreign files for recovery. A recovered install requires a fresh invocation because the CLI's validated baseline has changed.
+
+Shared policy remains in the canonical [Development Workflow staging rule](/Users/ethansarif-kattan/.codex/skills/development-workflow/references/macos-app-artifacts.md#temporary-staging-for-installed-apps); the app's normal candidate checks, signing identity and Sparkle updater remain separate owners.
+
 ## 1.3.1: unknown call identity is not proof of replacement
 
 The public H Chat identity receipt can be unknown during navigation/readiness. Only a correlated, confirmed active receipt with a valid different thread/call/PID token proves a different call. Keep unknown, inactive and unavailable evidence distinct in Voice setup refusals while all remain ineligible for selection. The old speed-only `matches` adapter still permits only the exact confirmed active token. This diagnostic distinction does not solve duplicate-title ownership or establish why a startup input guard cancelled.
