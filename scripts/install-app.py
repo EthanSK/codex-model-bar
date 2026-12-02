@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import errno
 import hashlib
 import json
 import os
@@ -57,7 +58,14 @@ def install_transaction(
     finally:
         # A failed restoration remains an active recovery transaction, not a saved release.
         if not outgoing.exists():
-            shutil.rmtree(staging)
+            if staged.exists():
+                shutil.rmtree(staged)
+            try:
+                staging.rmdir()
+            except OSError as error:
+                if error.errno != errno.ENOTEMPTY:
+                    raise
+                print(f"Preserved files from another owner in {staging}", file=sys.stderr)
 
 
 def main(candidate: Path) -> None:
@@ -117,6 +125,7 @@ def main(candidate: Path) -> None:
     candidate_digest = digest(candidate)
     before_digest = digest(installed)
     if installed.exists():
+        run("codesign", "--verify", "--deep", "--strict", installed)
         previous_requirement = run("codesign", "-d", "-r-", installed).split("designated => ")[1]
         if run("codesign", "-d", "-r-", candidate).split("designated => ")[1] != previous_requirement:
             raise RuntimeError("Signing identity changed; preserve the installed permissions")

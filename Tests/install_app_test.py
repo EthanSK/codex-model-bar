@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Exercise real fixture swaps and recovery without touching a running app. — GPT-6.1 Sol"""
 import importlib.util
+import contextlib
+import io
 from pathlib import Path
 import shutil
 import tempfile
@@ -77,6 +79,15 @@ class InstallTransactionTests(unittest.TestCase):
             self.install()
         self.assertEqual(owned.read_text(), "keep")
         self.assertEqual((self.installed / "version").read_text(), "old")
+
+    def test_foreign_file_arriving_during_install_is_preserved(self):
+        def verify(app):
+            (self.staging / "user-notes.txt").write_text("keep")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.install(verify)
+        self.assertEqual((self.staging / "user-notes.txt").read_text(), "keep")
+        self.assertFalse((self.staging / "outgoing.app").exists())
+        self.assertEqual((self.installed / "version").read_text(), "new")
 
     def test_failed_outgoing_rename_resumes_existing_app(self):
         original_rename = Path.rename
