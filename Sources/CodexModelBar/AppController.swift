@@ -506,6 +506,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
 
     private func makeMenu() -> NSMenu {
         let menu = NSMenu()
+        let identity = NSMenuItem(title: "\(AppInfo.displayName) \(AppInfo.version)", action: nil, keyEquivalent: "")
+        identity.isEnabled = false
+        menu.addItem(identity)
+        menu.addItem(.separator())
 
         // Models submenu: tick to show a model in the bar, untick to hide it.
         let modelsItem = NSMenuItem(title: "Models", action: nil, keyEquivalent: "")
@@ -545,7 +549,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(login)
 
-        let quit = NSMenuItem(title: "Quit Codex Model Bar", action: #selector(quit), keyEquivalent: "")
+        let quit = NSMenuItem(title: "Quit \(AppInfo.displayName)", action: #selector(quit), keyEquivalent: "")
         quit.target = self
         menu.addItem(quit)
         return menu

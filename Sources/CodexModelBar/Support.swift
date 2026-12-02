@@ -5,6 +5,12 @@ import CodexModelBarCore
 
 /// App identity constants shared across files.
 enum AppInfo {
+    static var displayName: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
+            ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String
+            ?? "Codex Model Bar"
+    }
+
     /// Bundle identifier of the Codex desktop app. The current build ships as
     /// "ChatGPT.app" but keeps the historical `com.openai.codex` identifier.
     static let codexBundleID = "com.openai.codex"
