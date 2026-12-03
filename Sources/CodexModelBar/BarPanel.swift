@@ -23,6 +23,7 @@ final class BarPanel: NSPanel {
         hidesOnDeactivate = false        // visibility is managed by AppController, including the brief keyboard-focus handoff
         becomesKeyOnlyIfNeeded = true
         isMovable = false
+        isReleasedWhenClosed = false
         // Follow the user across Spaces and sit beside full-screen windows; the tracker
         // hides us when the Codex window is not on the current Space anyway.
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
@@ -41,11 +42,6 @@ final class BarPanel: NSPanel {
         }
         if !isVisible { orderFrontRegardless() }
         (contentView as? BarView)?.placeStatus()
-    }
-
-    override func orderOut(_ sender: Any?) {
-        (contentView as? BarView)?.hideStatus()
-        super.orderOut(sender)
     }
 }
 
@@ -78,7 +74,8 @@ final class BarView: NSVisualEffectView {
     private let speedSeparator = NSBox()
     private let speedButton = NSButton()
     private let statusButton = NSButton(title: "", target: nil, action: nil)
-    private let statusPanel = BarPanel() // Ethan rejected messages replacing the reasoning slider; reuse the nonactivating panel for a separate notice (task 01a0d315-7d5e-7be0-bc08-80626ca0729b).
+    private let statusBackground = NSVisualEffectView() // Keep notices outside the reasoning slider (task 01a0d315-7d5e-7be0-bc08-80626ca0729b).
+    private var statusPanel: BarPanel?
     private var buttons: [String: ModelButton] = [:]
     private var models: [CodexModel] = []
     private var catalogModels: [CodexModel] = []
@@ -161,7 +158,6 @@ final class BarView: NSVisualEffectView {
         statusButton.action = #selector(statusClicked)
         statusButton.isHidden = true
         (statusButton.cell as? NSButtonCell)?.lineBreakMode = .byTruncatingTail
-        let statusBackground = NSVisualEffectView()
         statusBackground.material = material
         statusBackground.blendingMode = blendingMode
         statusBackground.state = state
@@ -169,7 +165,6 @@ final class BarView: NSVisualEffectView {
         statusBackground.layer?.cornerRadius = 7
         statusBackground.layer?.masksToBounds = true
         statusBackground.addSubview(statusButton)
-        statusPanel.contentView = statusBackground
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -279,6 +274,11 @@ final class BarView: NSVisualEffectView {
         let frame = BarPlacement.status(beside: window.frame, visibleFrame: screen.visibleFrame, contentSize: size,
                                         obstructingWindows: obstructingWindows)
         statusButton.frame = CGRect(x: 10, y: 2, width: max(0, frame.width - 20), height: 22)
+        let statusPanel = self.statusPanel ?? BarPanel()
+        if self.statusPanel == nil {
+            self.statusPanel = statusPanel
+            statusPanel.contentView = statusBackground
+        }
         statusPanel.level = window.level
         statusPanel.setFrame(frame, display: true)
         if statusPanel.parent !== window {
@@ -290,8 +290,10 @@ final class BarView: NSVisualEffectView {
 
     /// A hidden or detached toolbar must not leave a floating notice over another app.
     func hideStatus() {
+        guard let statusPanel else { return }
+        self.statusPanel = nil
         statusPanel.parent?.removeChildWindow(statusPanel)
-        statusPanel.orderOut(nil)
+        statusPanel.close()
     }
 
     // MARK: - Content

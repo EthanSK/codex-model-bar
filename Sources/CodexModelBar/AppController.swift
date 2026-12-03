@@ -10,9 +10,27 @@ import CodexModelBarCore
 ///  - `ModelSwitcher` performs a switch when a button is clicked.
 final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// One toolbar for one Codex window. An idle window's bar keeps its last reading: only the focused window is read live, so no extra background Accessibility walks (Ethan's multi-window default, 2026-11-08, Claude session 1b5d58ef).
-    private struct WindowBar {
-        let panel = BarPanel()
+    private final class WindowBar {
         let view = BarView(frame: .zero)
+        private(set) var panel: BarPanel?
+
+        func place(frame: CGRect, obstructingWindows: [CGRect]) -> BarPanel {
+            let visiblePanel = panel ?? BarPanel()
+            if panel == nil {
+                panel = visiblePanel
+                visiblePanel.contentView = view
+            }
+            visiblePanel.place(frame: frame, obstructingWindows: obstructingWindows)
+            return visiblePanel
+        }
+
+        /// A hidden panel can stay registered on every Space. Release the native window and keep the bar's last model reading. Found and fixed by GPT-6.2 Sol. — GPT-6.2 Sol
+        func dismiss() {
+            guard let panel else { return }
+            self.panel = nil
+            view.hideStatus()
+            panel.close()
+        }
     }
 
     private let tracker = CodexWindowTracker()
@@ -139,15 +157,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
             )
             bar.view.availableWidth = frame.width // Drawing uses the same width that fitted the selected clear region, never the last rejected candidate.
             bar.view.obstructingWindows = [window.frame] + obstructingWindows // Floating notices must avoid the same Codex/Flow content as the toolbar.
-            bar.panel.place(frame: frame, obstructingWindows: snapshot.agentFlowPanelFrames) // Only Flow's panels raise the bar's level; other Codex windows are normal level, below it already.
+            let panel = bar.place(frame: frame, obstructingWindows: snapshot.agentFlowPanelFrames) // Only Flow's panels raise the bar's level; other Codex windows are normal level, below it already.
             placedBarFrames.append(frame)
             shownWindowIDs.insert(window.id)
             barContexts.append("\(window.id):has-flow=\(flow != nil):display=\(targetScreen.localizedName)")
-            barResults.append("\(window.id):frame=\(frame):level=\(bar.panel.level.rawValue)")
+            barResults.append("\(window.id):frame=\(frame):level=\(panel.level.rawValue)")
         }
         for (id, bar) in bars where !shownWindowIDs.contains(id) {
-            bar.panel.orderOut(nil)
-            if !CodexWindowTracker.windowExists(id) { bars[id] = nil } // Only a closed window loses its bar; another Space or a minimise keeps the last reading for its return.
+            bar.dismiss()
+            if !CodexWindowTracker.windowExists(id) { bars[id] = nil } // Keep the view and last reading across Spaces and minimisation.
         }
         if madeBar { applyLatestReading() }
 
@@ -161,7 +179,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     /// Builds the bar for a newly seen window, already showing the current model list.
     private func makeBar(for windowID: CGWindowID) -> WindowBar {
         let bar = WindowBar()
-        bar.panel.contentView = bar.view
         bar.view.onSelect = { [weak self] model in self?.switchTo(model, from: windowID) }
         bar.view.onSelectEffort = { [weak self] effort in self?.changeEffort(to: effort, from: windowID) }
         bar.view.onCycleSpeed = { [weak self] in self?.changeSpeed(.cycle, from: windowID) }
@@ -245,7 +262,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         guard !switcher.isBusy, !reasoningSwitcher.isBusy, !speedSwitcher.isBusy else {
             reply(VoiceSetupReceipt(request, reason: "busy")); return
         }
-        guard let focused = tracker.snapshot.focusedWindowID, bars[focused]?.panel.isVisible == true else {
+        guard let focused = tracker.snapshot.focusedWindowID, bars[focused]?.panel?.isVisible == true else {
             reply(VoiceSetupReceipt(request, reason: "indicator-unavailable")); return
         }
         let started = ProcessInfo.processInfo.systemUptime
@@ -266,7 +283,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
                   let speed = ResponseSpeed.allCases.first(where: { $0.rawValue.lowercased() == receipt.selectedSpeed }),
                   let focusedID = self.tracker.snapshot.focusedWindowID,
                   let matching = self.tracker.snapshot.taskWindow(matching: bounds), matching.id == focusedID,
-                  let bar = self.bars[focusedID], bar.panel.isVisible else {
+                  let bar = self.bars[focusedID], bar.panel?.isVisible == true else {
                 receipt.result = .refused; receipt.reason = "indicator-unavailable"; reply(receipt); return
             }
             self.watcher.confirmVoiceSpeed(speed, composer: composer, title: request.chatTitle, model: selection)
@@ -289,7 +306,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         guard !switcher.isBusy, !reasoningSwitcher.isBusy, !speedSwitcher.isBusy else {
             reply(VoiceSpeedReceipt(request, reason: "busy")); return
         }
-        guard let focused = tracker.snapshot.focusedWindowID, bars[focused]?.panel.isVisible == true else {
+        guard let focused = tracker.snapshot.focusedWindowID, bars[focused]?.panel?.isVisible == true else {
             reply(VoiceSpeedReceipt(request, reason: "indicator-unavailable")); return
         }
         let started = ProcessInfo.processInfo.systemUptime
@@ -314,7 +331,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
             guard request.isCurrent, !Keyboard.userInteracted(since: started), codex.isActive, let bounds, let composer,
                   let focusedID = self.tracker.snapshot.focusedWindowID,
                   let matching = self.tracker.snapshot.taskWindow(matching: bounds), matching.id == focusedID,
-                  let bar = self.bars[focusedID], bar.panel.isVisible else {
+                  let bar = self.bars[focusedID], bar.panel?.isVisible == true else {
                 reply(VoiceSpeedReceipt(request, selected: selection, reason: "indicator-unavailable")); return
             }
             self.watcher.confirmVoiceSpeed(speed, composer: composer, title: request.chatTitle, model: selection)
@@ -558,20 +575,20 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
 
     /// Shows the normal controls in the existing toolbar that opened this menu. — GPT-6.1 Sol
     @objc private func showToolbar(_ sender: NSMenuItem) {
-        guard let bar = toolbar(for: sender) else {
+        guard let panel = visibleToolbarPanel(for: sender) else {
             Log.info("toolbar-show result=unavailable")
             return
         }
-        bar.panel.orderFrontRegardless()
-        Log.info("toolbar-show panel=\(bar.panel.windowNumber) visible=\(bar.panel.isVisible)")
+        panel.orderFrontRegardless()
+        Log.info("toolbar-show panel=\(panel.windowNumber) visible=\(panel.isVisible)")
     }
 
-    private func toolbar(for item: NSMenuItem) -> WindowBar? {
+    private func visibleToolbarPanel(for item: NSMenuItem) -> BarPanel? {
         guard let windowID = item.representedObject as? CGWindowID,
               tracker.snapshot.shouldShowToolbar,
               tracker.snapshot.taskWindows.contains(where: { $0.id == windowID && !$0.isMostlyCovered }),
-              let bar = bars[windowID], bar.panel.isVisible else { return nil }
-        return bar
+              let panel = bars[windowID]?.panel, panel.isVisible else { return nil }
+        return panel
     }
 
     @objc private func toggleModel(_ sender: NSMenuItem) {
@@ -588,7 +605,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     @objc private func checkForUpdates() { updater?.checkForUpdates() }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
-        case #selector(showToolbar(_:)): return toolbar(for: item) != nil
+        case #selector(showToolbar(_:)): return visibleToolbarPanel(for: item) != nil
         case #selector(checkForUpdates): return updater?.canCheck ?? false
         case #selector(toggleUpdateDownloads): return updater?.automaticChecks == true
         default: return true

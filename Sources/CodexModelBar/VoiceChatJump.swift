@@ -78,6 +78,7 @@ final class VoiceJumpPanel: NSPanel {
         hidesOnDeactivate = false // The pill floats over every app, so the button must too.
         becomesKeyOnlyIfNeeded = true
         isMovable = false
+        isReleasedWhenClosed = false
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         animationBehavior = .none
 
@@ -144,11 +145,7 @@ final class VoiceJumpPanel: NSPanel {
         if !isVisible { orderFrontRegardless() }
     }
 
-    override func orderOut(_ sender: Any?) {
-        noticeHideWork?.cancel()
-        notice.isHidden = true
-        super.orderOut(sender)
-    }
+    deinit { noticeHideWork?.cancel() }
 
     private func layoutContent() {
         let size = frame.size == .zero ? Self.buttonSize : frame.size
@@ -167,7 +164,7 @@ final class VoiceChatJump {
     /// one AX window-list read per tick (plus ~80 overlay nodes while a call is live).
     static let pollInterval: TimeInterval = 0.5
 
-    private let panel: VoiceJumpPanel
+    private var panel: VoiceJumpPanel?
     private let codexApp: () -> NSRunningApplication?
     private let showCurrentCall: () -> String?
     private var timer: Timer?
@@ -193,10 +190,9 @@ final class VoiceChatJump {
     init(codexApp: @escaping () -> NSRunningApplication?, panel: VoiceJumpPanel? = nil,
          showCurrentCall: @escaping () -> String? = { HChatShowVoice.openCurrentCall(in: HChatShowVoice.installedApp) }) {
         self.codexApp = codexApp
-        self.panel = panel ?? VoiceJumpPanel()
         self.showCurrentCall = showCurrentCall
-        self.panel.onClick = { [weak self] in self?.jump() }
-        self.panel.onSizeChange = { [weak self] in self?.placePanel() }
+        self.panel = panel
+        if let panel { connectPanel(panel) }
     }
 
     func start() {
@@ -259,13 +255,26 @@ final class VoiceChatJump {
 
     private func placePanel() {
         guard let pill = pillFrame,
-              let frame = VoiceJumpPlacement.frame(pill: pill, size: panel.preferredSize,
+              let frame = VoiceJumpPlacement.frame(pill: pill, size: panel?.preferredSize ?? VoiceJumpPanel.buttonSize,
                                                    screens: NSScreen.screens.map(\.frame),
                                                    primaryScreenHeight: NSScreen.screens.first?.frame.height ?? 0) else {
-            if panel.isVisible { panel.orderOut(nil) }
+            let previousPanel = panel
+            panel = nil
+            previousPanel?.close()
             return
         }
+        let panel = self.panel ?? VoiceJumpPanel()
+        if self.panel == nil {
+            self.panel = panel
+            connectPanel(panel)
+            panel.setBusy(isBusy)
+        }
         panel.place(frame: frame)
+    }
+
+    private func connectPanel(_ panel: VoiceJumpPanel) {
+        panel.onClick = { [weak self] in self?.jump() }
+        panel.onSizeChange = { [weak self] in self?.placePanel() }
     }
 
     // MARK: Jumping
@@ -273,13 +282,13 @@ final class VoiceChatJump {
     private func jump() {
         guard !isBusy else { return }
         isBusy = true
-        panel.setBusy(true)
-        panel.showNotice(nil)
+        panel?.setBusy(true)
+        panel?.showNotice(nil)
         let finish = { [weak self] (notice: String?) in
             guard let self else { return }
             self.isBusy = false
-            self.panel.setBusy(false)
-            self.panel.showNotice(notice)
+            self.panel?.setBusy(false)
+            self.panel?.showNotice(notice)
         }
         DispatchQueue.global(qos: .userInitiated).async { [showCurrentCall] in
             let notice = showCurrentCall()

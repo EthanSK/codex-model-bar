@@ -147,6 +147,14 @@ The installed Codex renderer registers speed slash commands dynamically as `serv
 
 These observations describe the macOS Codex desktop interfaces the bar currently uses. They are implementation notes, not a public API promise.
 
+## 1.3.4: release the floating window when its controls are hidden
+
+On macOS 27.2.1, a native probe found that ordering a nonactivating all-Spaces panel out made it invisible while WindowServer kept it registered on all 17 Spaces. Closing and reusing that same panel was inconsistent across repeats. Closing and releasing it removed the native window and its Space membership on each of four repeats. Reopening with a new panel preserved its visible all-Spaces behavior.
+
+The toolbar retains its view and model reading while off screen. It drops the native window and its child notice, then builds a new window when it needs to show again. The Voice jump button follows the same window lifetime while its controller keeps any command in progress. The process and keyboard handoff stay outside this lifecycle. Keep the distinction between hidden and released if changing the panel again.
+
+This removes a verified source of stale window state. It does not identify exactly why macOS selected Model Bar during the reported Space switch after disconnecting displays and unlocking.
+
 ## 1.2.20: halve only the fixed pauses between switch actions
 
 Ethan asked to halve the delay again after using 1.2.19. That installed version recorded 19 completed switches and one unconfirmed switch in the available log; the unconfirmed attempt stopped after user or window activity, not a proven menu-timing failure. Change the three fixed 75 ms pauses to 37.5 ms, reducing the fixed wait by 112.5 ms per normal switch. Keep the 8 ms character pacing, live menu readiness polling, focus/draft checks, and typed-ID/Return route unchanged. Automated checks and installation alone do not prove the shorter pauses work in every live Codex state.
