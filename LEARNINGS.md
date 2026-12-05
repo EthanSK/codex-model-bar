@@ -385,3 +385,7 @@ Keep the typed search and its exact-target guard. When a recent row is highlight
 ## 1.2.84: check the bundled bridge on a fresh install
 
 The model bar reads the Codex catalogue, while its fresh-install script pins a bridge revision. A Mac with a separately maintained bridge can show newer models even when the public installer points to an older revision. When auditing a release, check the bundled pin and its model defaults separately from the local catalogue. Updating the pin affects fresh setup. The installer preserves existing services and completed setup markers. Gemini 4 Neon uses the bridge's optional Antigravity setup.
+
+## 2026-12-05: clean-user Claude setup needs a packaged bridge
+
+The exact signed, stapled build 65 silently skipped setup on an empty home. A signed download and a healthy bridge on the developer's Mac did not establish the first-run experience. Build the pinned bridge, locked dependencies and signed Node payloads into the app. Install an architecture-specific copy to an independent Application Support path so an app update cannot invalidate launchd’s executable or source paths. Let Claude Code handle sign-in, preserve existing services, and share the bridge’s sole route installer. A clean-home health check proves the runtime and model catalogue work without user-installed package tools. Authentication and a real model turn require separate acceptance.

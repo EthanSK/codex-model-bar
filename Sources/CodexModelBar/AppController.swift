@@ -50,6 +50,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         self.setupVoice(request, reply: reply)
     }
     private var updater: AppUpdater?
+    private var hasClaudeSetupInProgress = false
+    private var deferredClaudeSetupResult: AppSetup.ClaudeSetupResult?
     /// The button beside Codex's floating Voice pill that reveals the live Voice chat. Independent of the bars: the pill floats over every app, so this follows it, not Codex's windows.
     private lazy var voiceChatJump = VoiceChatJump(codexApp: { [weak self] in self?.tracker.codexApp })
 
@@ -71,7 +73,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     func applicationDidFinishLaunching(_ notification: Notification) {
         Log.info("startup version=\(AppInfo.version) build=\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") ?? "dev") pid=\(ProcessInfo.processInfo.processIdentifier)")
         Log.resourcesIfNeeded()
-        AppSetup.start { [weak self] in self?.refreshModels(forceAppServer: true) }
+        AppSetup.start()
         updater = AppUpdater(mayInstall: { [weak self] in
             guard let self else { return false }
             return !self.switcher.isBusy && !self.reasoningSwitcher.isBusy && !self.speedSwitcher.isBusy
@@ -168,6 +170,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
             if !CodexWindowTracker.windowExists(id) { bars[id] = nil } // Keep the view and last reading across Spaces and minimisation.
         }
         if madeBar { applyLatestReading() }
+        offerClaudeSetupHint()
 
         let context = "requested=\(snapshot.shouldShowToolbar) codex-frontmost=\(snapshot.codexIsFrontmost) codex-context=\(snapshot.toolbarContextIsActive) frontmost-pid=\(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0) task-windows=\(snapshot.taskWindows.count) shown=[\(barContexts.joined(separator: ","))]"
         if lastToolbarVisibilityContext != context {
@@ -502,6 +505,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         if trusted {
             barViews.forEach { $0.showStatus(nil) }
             watcher.refreshSoon()
+            offerClaudeSetupHint()
         } else {
             barViews.forEach(showAccessibilityStatus(on:))
         }
@@ -546,6 +550,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         let refresh = NSMenuItem(title: "Refresh models", action: #selector(refreshFromMenu), keyEquivalent: "")
         refresh.target = self
         menu.addItem(refresh)
+        if !AppSetup.claudeBridgeConfigured || deferredClaudeSetupResult != nil {
+            let setup = NSMenuItem(title: "Set up Claude…", action: #selector(setupClaude), keyEquivalent: "")
+            setup.target = self
+            menu.addItem(setup)
+        }
 
         menu.addItem(.separator())
         let check = NSMenuItem(title: "Check for updates…", action: #selector(checkForUpdates), keyEquivalent: "")
@@ -602,10 +611,52 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
 
     @objc private func refreshFromMenu() { refreshModels() }
 
+    private func offerClaudeSetupHint() {
+        let key = "didOfferClaudeSetup"
+        guard AX.isTrusted, !UserDefaults.standard.bool(forKey: key) else { return }
+        if AppSetup.claudeBridgeConfigured {
+            UserDefaults.standard.set(true, forKey: key)
+            return
+        }
+        guard let id = tracker.snapshot.focusedWindowID,
+              let bar = bars[id], bar.panel?.isVisible == true else { return }
+        UserDefaults.standard.set(true, forKey: key)
+        bar.view.showStatus("Right-click the bar to set up Claude")
+    }
+
+    @MainActor @objc private func setupClaude() {
+        if let result = deferredClaudeSetupResult {
+            deferredClaudeSetupResult = nil
+            AppSetup.showClaudeSetupResult(result) { runClaudeSetup(install: true) }
+        } else {
+            runClaudeSetup(install: false)
+        }
+    }
+
+    @MainActor
+    private func runClaudeSetup(install: Bool) {
+        guard !hasClaudeSetupInProgress else { return }
+        hasClaudeSetupInProgress = true
+        let requestedAt = ProcessInfo.processInfo.systemUptime
+        AppSetup.setupClaude(install: install) { [weak self] result in
+            guard let self else { return }
+            self.hasClaudeSetupInProgress = false
+            let foreground = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            guard !Keyboard.userInteracted(since: requestedAt), let foreground,
+                  foreground == ProcessInfo.processInfo.processIdentifier
+                    || foreground == self.tracker.codexApp?.processIdentifier else {
+                self.deferredClaudeSetupResult = result
+                return
+            }
+            AppSetup.showClaudeSetupResult(result) { self.runClaudeSetup(install: true) }
+        }
+    }
+
     @objc private func checkForUpdates() { updater?.checkForUpdates() }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
         case #selector(showToolbar(_:)): return visibleToolbarPanel(for: item) != nil
+        case #selector(setupClaude): return !hasClaudeSetupInProgress
         case #selector(checkForUpdates): return updater?.canCheck ?? false
         case #selector(toggleUpdateDownloads): return updater?.automaticChecks == true
         default: return true

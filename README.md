@@ -49,7 +49,19 @@ On launch, setup adds missing **Increase reasoning effort** (`Command+Control+Up
 
 ### Claude and Gemini 4 Neon
 
-When Claude Code is installed, setup also installs [Claude in Codex](https://github.com/EthanSK/claude-in-codex) from a pinned, reviewed revision, providing **Opus 5.5** and **Fable 5.2** with your local Claude login. It needs Node 20+, npm and Git. The bridge is a background service and routes both GPT and Claude locally; GPT still uses your ChatGPT login. Setup preserves an existing bridge service, does not copy credentials, and never restarts Codex. **Restart Codex once** after setup to load its model choices. The installer supports the built-in OpenAI provider and custom providers using the standard ChatGPT endpoint; other custom endpoints are left unchanged. Setup details are in `~/Library/Logs/Codex Model Bar/setup.log`. After successful setup, removing the bridge is respected across bar launches; remove `~/Library/Application Support/Codex Model Bar/claude-setup-complete` only to request setup again.
+1. Right-click Model Bar and choose **Set up Claude**. If Claude Code is missing, open Anthropic’s install guide from the prompt.
+2. If you need to sign in, run `claude auth login` in Terminal and use your eligible Claude subscription. Return to **Set up Claude** and choose **Add Claude**.
+3. Quit and reopen Codex to see **Opus 5.5** and **Fable 5.2** in the picker.
+
+The Mac download includes [Claude in Codex](https://github.com/EthanSK/claude-in-codex) and its own Node runtime. Setup needs no separate Node, npm or Git installation. Claude Code runs as published by Anthropic and handles account sign-in. The optional bridge is a local background service. It forwards GPT requests to OpenAI with your existing ChatGPT login and sends Claude requests to Claude Code. The installer keeps an existing service and supports the built-in OpenAI provider and custom providers using the standard ChatGPT endpoint. For setup errors, use **Open Setup Log** in the prompt.
+
+To remove a bridge installed through this setup, first finish any active Codex turns, then use the bundled uninstaller. Quit and reopen Codex after it restores the previous connection.
+
+```sh
+base="$HOME/Library/Application Support/Codex Model Bar"
+runtime="$base/Claude Bridge/$(cat "$base/claude-setup-complete")"
+PATH="$runtime/node/bin:$PATH" bash "$runtime/bridge/scripts/uninstall.sh"
+```
 
 Gemini 4 Neon is optional. Install Antigravity CLI, sign in with an eligible Google AI Pro or Ultra subscription, and enable Neon in the bridge. Once Codex offers Neon in its model picker, the bar can show it too. [Gemini 4 Neon setup](https://github.com/EthanSK/claude-in-codex#optional-gemini-4-neon)
 
@@ -119,6 +131,8 @@ Agentic Mouse can request GPT-6 Astra with Ultrafast through the fixed local URL
 ## Release updates
 
 Push app changes to main with a new `VERSION` and a higher integer `BUILD_NUMBER`. GitHub-hosted runners run the tests, build both Mac architectures and record the source commit and archive hash. A disposable hosted Mac verifies that exact artifact, signs it with Developer ID, notarizes and staples it, then signs the update feed using its existing Sparkle key. The workflow publishes a draft only after these checks, marks it latest and verifies the downloaded public bytes. Existing release tags are never overwritten. See `.github/workflows/release.yml` and `scripts/release-app.py`.
+
+Packaging uses npm at build time for the bridge’s locked dependencies. The build fetches the Git revision in `Resources/claude-bridge-revision` and checks each pinned Node archive before including it. Claude Code itself comes from Anthropic.
 
 Provision repository Actions secrets `APPLE_CERTIFICATE_P12_BASE64`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_SPECIFIC_PASSWORD` and `SPARKLE_ED25519_PRIVATE_KEY`. The certificate export must contain its private key. Preserve the Sparkle key matching the app's existing public key and account `com.ethansk.codex-model-bar`. An app-specific password authorizes notarization but cannot replace the Developer ID signing key.
 

@@ -1,10 +1,24 @@
-// First-launch setup supplies missing native shortcuts and, when Claude Code is
-// installed, delegates Claude model setup to a pinned official bridge installer.
-// Existing bindings, disabled commands and existing bridge services remain owned
-// by the user; setup never changes model selection or restarts Codex.
-import Foundation
+// First-launch setup supplies missing native shortcuts. Claude setup uses the
+// bundled bridge after the user chooses to connect an existing Claude login.
+import AppKit
 
 final class AppSetup {
+    enum ClaudeSetupResult: Int32 {
+        case installed = 0
+        case existingBridge = 10
+        case needsClaudeCode = 11
+        case needsSignIn = 12
+        case missingPayload = 13
+        case ready = 14
+        case busy = 15
+        case failed = 1
+    }
+
+    static var claudeBridgeConfigured: Bool {
+        FileManager.default.fileExists(atPath: FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/LaunchAgents/com.codex-claude-bridge.plist").path)
+    }
+
     // Verified working M5 bindings (Ethan: “same shortcuts I have on my M5”).
     // Keep defaults here, separate from the shared reader used for every action.
     static let requiredBindings = [
@@ -54,36 +68,105 @@ final class AppSetup {
         return added
     }
 
-    static func start(completion: @escaping () -> Void) {
+    static func start() {
         let home = FileManager.default.homeDirectoryForCurrentUser
         do {
             let count = try configureShortcuts(at: home.appendingPathComponent(".codex/keybindings.json"))
             Log.info("setup shortcuts-added=\(count)")
         } catch { Log.info("setup shortcuts unchanged: \(error.localizedDescription)") }
+    }
 
-        // Network/package work never blocks the toolbar, its input queue or Voice.
+    static func setupClaude(install: Bool, completion: @escaping @MainActor (ClaudeSetupResult) -> Void) {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        // The native sign-in status check and installer run off the UI thread.
         DispatchQueue.global(qos: .utility).async {
+            var result = ClaudeSetupResult.missingPayload
+            defer {
+                let outcome = result
+                DispatchQueue.main.async { completion(outcome) }
+            }
             guard let script = Bundle.main.url(forResource: "setup-claude", withExtension: "sh") else { return }
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/bin/bash")
-            process.arguments = [script.path]
-            let base = home.appendingPathComponent("Library/Logs/Codex Model Bar", isDirectory: true)
             do {
-                try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-                let log = base.appendingPathComponent("setup.log")
-                FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
-                let output = try FileHandle(forWritingTo: log)
-                defer { try? output.close() }
+                let log = home.appendingPathComponent("Library/Logs/Codex Model Bar/setup.log")
+                let output: FileHandle
+                if install {
+                    try FileManager.default.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
+                    output = try FileHandle(forWritingTo: log)
+                } else {
+                    output = FileHandle.nullDevice
+                }
+                defer { if install { try? output.close() } }
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/bin/bash")
+                process.arguments = [script.path, install ? "--install" : "--inspect"]
                 process.standardOutput = output
                 process.standardError = output
                 try process.run()
                 process.waitUntilExit()
-                Log.info("setup claude exit=\(process.terminationStatus); details=setup.log")
-                if process.terminationStatus == 0,
-                   FileManager.default.fileExists(atPath: home.appendingPathComponent("Library/Application Support/Codex Model Bar/claude-setup-complete").path) {
-                    DispatchQueue.main.async(execute: completion)
-                }
-            } catch { Log.info("setup claude unavailable: \(error.localizedDescription)") }
+                result = ClaudeSetupResult(rawValue: process.terminationStatus) ?? .failed
+                Log.info("setup claude install=\(install) exit=\(process.terminationStatus)")
+            } catch {
+                result = .failed
+                Log.info("setup claude unavailable: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    @MainActor
+    static func showClaudeSetupResult(_ result: ClaudeSetupResult, install: () -> Void) {
+        let alert = NSAlert()
+        switch result {
+        case .needsClaudeCode:
+            alert.messageText = "Install Claude Code"
+            alert.informativeText = "Follow Anthropic’s install guide, then choose Set up Claude again."
+            alert.addButton(withTitle: "Open Install Guide")
+            alert.addButton(withTitle: "Later")
+        case .needsSignIn:
+            alert.messageText = "Sign in to Claude Code"
+            alert.informativeText = "Run claude auth login in Terminal and sign in with your Claude subscription. Then choose Set up Claude again."
+            alert.addButton(withTitle: "Copy Sign-in Command")
+            alert.addButton(withTitle: "Later")
+        case .ready:
+            alert.messageText = "Add Claude to Codex?"
+            alert.informativeText = "Claude and GPT requests will go through a local service on your Mac. GPT will still use your ChatGPT account. Reopen Codex after setup to see Claude in the picker."
+            alert.addButton(withTitle: "Add Claude")
+            alert.addButton(withTitle: "Cancel")
+        case .installed:
+            alert.messageText = "Claude setup completed"
+            alert.informativeText = "Quit and reopen Codex to see the Claude models."
+            alert.addButton(withTitle: "Done")
+        case .existingBridge:
+            alert.messageText = "A Claude bridge is already set up"
+            alert.addButton(withTitle: "Done")
+        case .busy:
+            alert.messageText = "Claude setup is already running"
+            alert.addButton(withTitle: "Done")
+        case .missingPayload, .failed:
+            alert.messageText = "Couldn’t set up Claude"
+            alert.informativeText = result == .missingPayload
+                ? "Download the latest Model Bar and try again."
+                : "Setup details are in the Model Bar setup log."
+            alert.addButton(withTitle: result == .missingPayload ? "Done" : "Open Setup Log")
+            if result == .failed { alert.addButton(withTitle: "Done") }
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        switch result {
+        case .needsClaudeCode:
+            if let url = URL(string: "https://code.claude.com/docs/en/overview#get-started") {
+                NSWorkspace.shared.open(url)
+            }
+        case .needsSignIn:
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString("claude auth login", forType: .string)
+        case .ready:
+            install()
+        case .failed:
+            let log = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Logs/Codex Model Bar/setup.log")
+            NSWorkspace.shared.open(log)
+        default: break
         }
     }
 }

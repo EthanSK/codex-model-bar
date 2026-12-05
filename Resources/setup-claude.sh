@@ -1,42 +1,60 @@
 #!/bin/bash
-# Model Bar's automatic Claude setup reuses the official bridge installer at a
-# pinned revision. It never copies logins, replaces an existing bridge service,
-# or restarts Codex. Retain the checkout: launchd runs the bridge from there.
+# Read setup status on request, then install only from the signed app's payload.
 set -euo pipefail
+
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 BASE="$HOME/Library/Application Support/Codex Model Bar"
 COMPLETE="$BASE/claude-setup-complete"
-REVISION=ae5025f4e3f7c4f1abd158e66c61ac8934394444
-if [ -f "$COMPLETE" ]; then echo 'Claude setup already completed'; exit 0; fi
-if [ -f "$HOME/Library/LaunchAgents/com.codex-claude-bridge.plist" ]; then
-  INSTALLED=$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:1' "$HOME/Library/LaunchAgents/com.codex-claude-bridge.plist" 2>/dev/null || true)
-  case "$INSTALLED" in
-    "$BASE/Claude Bridge/"*)
-      # Retry only our own failed setup. A healthy service may have live sessions.
-      if curl --max-time 2 -fsS http://127.0.0.1:18787/health >/dev/null 2>&1; then
-        echo 'Healthy existing Claude bridge left unchanged'; exit 0
-      fi ;;
-    *) echo 'Existing Claude bridge left unchanged'; exit 0 ;;
-  esac
-fi
-if ! command -v claude >/dev/null 2>&1; then echo 'Claude Code not installed; setup skipped'; exit 0; fi
-for tool in node npm git; do
-  if ! command -v "$tool" >/dev/null 2>&1; then echo "Claude setup needs $tool"; exit 1; fi
-done
-TARGET="$BASE/Claude Bridge/$REVISION"
-mkdir -p "$(dirname "$TARGET")"
-# A PID lock recovers from a crashed setup and prevents two Model Bar instances from competing on setup.
+PLIST="$HOME/Library/LaunchAgents/com.codex-claude-bridge.plist"
+RESOURCES="$(cd "$(dirname "$0")" && pwd)"
+MODE="${1:---inspect}"
+
+existing_setup() {
+  [ ! -e "$PLIST" ] && [ ! -L "$PLIST" ] || return 0
+  /bin/launchctl print "gui/$(/usr/bin/id -u)/com.codex-claude-bridge" >/dev/null 2>&1
+}
+
+if existing_setup; then exit 10; fi
+CLAUDE="$(command -v claude || true)"
+[ -x "$CLAUDE" ] || exit 11
+# Keep sign-in in the native tool and check only its method and status. Neither
+# account identifiers nor credentials are needed, copied or written to the log.
+AUTH="$("$CLAUDE" auth status --json 2>/dev/null)" || exit 12
+[ "$(printf '%s' "$AUTH" | /usr/bin/plutil -extract loggedIn raw -o - -)" = true ] || exit 12
+[ "$(printf '%s' "$AUTH" | /usr/bin/plutil -extract authMethod raw -o - -)" = claude.ai ] || exit 12
+unset AUTH
+
+ARCH="$(/usr/bin/uname -m)"
+ARCHIVE="$RESOURCES/claude-bridge-$ARCH.zip"
+[ -f "$ARCHIVE" ] || exit 13
+[ "$MODE" = --install ] || exit 14
+
+PARENT="$BASE/Claude Bridge"
+mkdir -p "$PARENT"
 LOCK="$BASE/claude-setup.lock"
-if ! /usr/bin/shlock -p "$$" -f "$LOCK"; then echo 'Claude setup already running'; exit 1; fi
-trap 'rm -f "$LOCK"' EXIT
-if [ ! -d "$TARGET/.git" ]; then
-  if [ -e "$TARGET" ]; then echo 'Incomplete checkout left unchanged; inspect setup.log'; exit 1; fi
-  git -c core.hooksPath=/dev/null -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 clone --no-checkout https://github.com/EthanSK/claude-in-codex.git "$TARGET"
-  git -c core.hooksPath=/dev/null -C "$TARGET" checkout --detach "$REVISION"
+if ! /usr/bin/shlock -p "$$" -f "$LOCK"; then exit 15; fi
+STAGE=""
+cleanup() {
+  [ -z "$STAGE" ] || /bin/rm -rf -- "$STAGE"
+  /bin/rm "$LOCK"
+}
+trap cleanup EXIT
+if existing_setup; then exit 10; fi
+
+# The long-lived LaunchAgent uses this bundle-independent path, so replacing
+# Model Bar with Sparkle cannot remove the runtime from under a running turn.
+STAGE="$(mktemp -d "$PARENT/.staging.XXXXXX")"
+/usr/bin/ditto -x -k "$ARCHIVE" "$STAGE"
+IDENTITY="$(cat "$STAGE/revision")"
+[[ "$IDENTITY" =~ ^[a-f0-9]{40}-node[0-9.]+-(arm64|x86_64)$ ]]
+TARGET="$PARENT/$IDENTITY"
+if [ ! -e "$TARGET" ] && [ ! -L "$TARGET" ]; then
+  mv "$STAGE" "$TARGET"
+  STAGE=""
+else
+  # A retry can reuse only the exact archive content from a previous setup.
+  [ ! -L "$TARGET" ] && /usr/bin/diff -qr "$STAGE" "$TARGET" >/dev/null
 fi
-[ "$(git -C "$TARGET" rev-parse HEAD)" = "$REVISION" ]
-[ -z "$(git -C "$TARGET" status --porcelain)" ]
-# The bridge owns provider routing, config backups, npm dependencies and launchd.
-/bin/bash "$TARGET/scripts/install.sh"
-printf '%s\n' "$REVISION" > "$COMPLETE"
-echo 'Claude bridge configured. Restart Codex to load the new model choices.'
+"$TARGET/node/bin/node" --version >/dev/null
+/bin/bash "$TARGET/bridge/scripts/install.sh" --packaged "$TARGET/node/bin/node" "$CLAUDE" >&2
+printf '%s\n' "$IDENTITY" > "$COMPLETE"

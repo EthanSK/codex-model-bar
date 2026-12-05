@@ -1,82 +1,123 @@
 #!/usr/bin/env python3
-"""Exercise the packaged setup shell in a disposable home with no real services."""
+"""Exercise first-run setup in a disposable home with inert auth and service checks."""
 import os
-import re
-import plistlib
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
-REVISION = re.search(r'^REVISION=([a-f0-9]{40})$', (ROOT / 'Resources/setup-claude.sh').read_text(), re.M).group(1)
+ARCHITECTURE = os.uname().machine
+REVISION = (ROOT / 'Resources/claude-bridge-revision').read_text().strip()
+IDENTITY = f'{REVISION}-node22.23.5-{ARCHITECTURE}'
 
 
 class ClaudeSetupTests(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(prefix='model-bar-setup-')
-        self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name)
+        temporary = tempfile.TemporaryDirectory(prefix='model-bar-setup-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
         self.home = self.root / 'home'
         self.bin = self.root / 'bin'
         self.home.mkdir()
         self.bin.mkdir()
         script = (ROOT / 'Resources/setup-claude.sh').read_text()
-        script = script.replace('$HOME', '$MODEL_BAR_TEST_HOME')
+        script = script.replace('/bin/launchctl', 'launchctl')
         script = '\n'.join(line for line in script.splitlines() if not line.startswith('export PATH='))
         self.script = self.root / 'setup.sh'
         self.script.write_text(script)
         self.base = self.home / 'Library/Application Support/Codex Model Bar'
-        self.environment = {**os.environ, 'MODEL_BAR_TEST_HOME': str(self.home),
-                            'PATH': f'{self.bin}:/usr/bin:/bin', 'TEST_REVISION': REVISION}
+        self.environment = {'HOME': str(self.home), 'PATH': f'{self.bin}:/usr/bin:/bin'}
+        self.tool('launchctl', 'exit 1')
+        for tool in ('npm', 'git', 'curl'):
+            self.tool(tool, f'echo "{tool} should not run" >&2; exit 91')
 
-    def tool(self, name, contents='exit 0'):
+    def tool(self, name, contents):
         path = self.bin / name
         path.write_text('#!/bin/bash\n' + contents + '\n')
         path.chmod(0o755)
 
-    def run_setup(self):
-        return subprocess.run(['/bin/bash', self.script], env=self.environment,
-                              capture_output=True, text=True, timeout=10)
+    def authenticate(self, method='claude.ai'):
+        self.tool('claude', f"""[ "$*" = 'auth status --json' ] || exit 1
+echo '{{"loggedIn":true,"authMethod":"{method}","email":"private@example.test"}}'""")
 
-    def test_absent_claude_does_nothing(self):
-        result = self.run_setup()
-        self.assertEqual(result.returncode, 0, result.stderr)
+    def add_payload(self, installer='exit 0'):
+        payload = self.root / 'fixture'
+        (payload / 'node/bin').mkdir(parents=True)
+        (payload / 'bridge/scripts').mkdir(parents=True)
+        (payload / 'revision').write_text(IDENTITY + '\n')
+        node = payload / 'node/bin/node'
+        node.write_text('#!/bin/bash\n[ "$1" = --version ]\n')
+        node.chmod(0o755)
+        (payload / 'bridge/scripts/install.sh').write_text(
+            '#!/bin/bash\n[ "$1" = --packaged ] && [ -x "$2" ] && [ -x "$3" ] || exit 92\n'
+            + installer + '\n')
+        subprocess.run(['/usr/bin/ditto', '-c', '-k', payload,
+                        self.root / f'claude-bridge-{ARCHITECTURE}.zip'], check=True)
+
+    def run_setup(self, mode='--inspect'):
+        result = subprocess.run(['/bin/bash', self.script, mode], env=self.environment,
+                                capture_output=True, text=True, timeout=10)
+        self.assertNotIn('private@example.test', result.stdout + result.stderr)
+        return result
+
+    def test_empty_home_reports_missing_claude_without_changes(self):
+        self.assertEqual(self.run_setup().returncode, 11)
         self.assertFalse(self.base.exists())
 
     def test_existing_service_is_untouched(self):
         path = self.home / 'Library/LaunchAgents/com.codex-claude-bridge.plist'
         path.parent.mkdir(parents=True)
         path.write_text('existing user service')
-        self.assertEqual(self.run_setup().returncode, 0)
+        self.assertEqual(self.run_setup('--install').returncode, 10)
         self.assertEqual(path.read_text(), 'existing user service')
         self.assertFalse(self.base.exists())
 
-    def test_installs_pinned_revision_once_and_preserves_completed_opt_out(self):
-        for name in ('claude', 'node', 'npm'):
-            self.tool(name)
-        service = self.home / 'Library/LaunchAgents/com.codex-claude-bridge.plist'
-        service.parent.mkdir(parents=True)
-        service.write_bytes(plistlib.dumps({'ProgramArguments': ['node', str(self.base / 'Claude Bridge/failed/src/server.js')]}))
-        self.tool('curl', 'exit 7')
-        self.tool('git', '''
-case " $* " in
-  *" clone "*) target="${@: -1}"; mkdir -p "$target/.git" "$target/scripts"; printf 'exit 0\\n' > "$target/scripts/install.sh" ;;
-  *" rev-parse HEAD "*) echo "$TEST_REVISION" ;;
-esac
-''')
-        result = self.run_setup()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        marker = self.base / 'claude-setup-complete'
-        self.assertEqual(marker.read_text().strip(), REVISION)
-        self.tool('git', 'exit 91')
-        self.assertEqual(self.run_setup().returncode, 0)
+    def test_running_service_is_untouched_even_without_a_plist(self):
+        self.tool('launchctl', 'exit 0')
+        self.assertEqual(self.run_setup('--install').returncode, 10)
+        self.assertFalse(self.base.exists())
 
-    def test_missing_dependency_does_not_mark_setup_complete(self):
-        self.tool('claude')
-        result = self.run_setup()
-        self.assertNotEqual(result.returncode, 0)
+    def test_console_sign_in_does_not_enable_subscription_setup(self):
+        self.authenticate('anthropic-console')
+        self.assertEqual(self.run_setup('--install').returncode, 12)
+        self.assertFalse(self.base.exists())
+
+    def test_signed_out_claude_reports_sign_in_without_changes(self):
+        self.tool('claude', """echo '{"loggedIn":false,"authMethod":"none"}'; exit 1""")
+        self.assertEqual(self.run_setup().returncode, 12)
+        self.assertFalse(self.base.exists())
+
+    def test_missing_payload_is_reported(self):
+        self.authenticate()
+        self.assertEqual(self.run_setup().returncode, 13)
+        self.assertFalse(self.base.exists())
+
+    def test_checking_ready_state_leaves_home_untouched(self):
+        self.authenticate()
+        self.add_payload()
+        self.assertEqual(self.run_setup().returncode, 14)
+        self.assertFalse(self.base.exists())
+
+    def test_installs_without_package_tools_and_leaves_stable_runtime(self):
+        self.authenticate()
+        self.add_payload()
+        result = self.run_setup('--install')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        target = self.base / 'Claude Bridge' / IDENTITY
+        self.assertTrue((target / 'node/bin/node').is_file())
+        marker = self.base / 'claude-setup-complete'
+        self.assertEqual(marker.read_text().strip(), IDENTITY)
+        self.assertFalse((self.base / 'claude-setup.lock').exists())
+
+    def test_failed_install_can_retry_same_payload(self):
+        self.authenticate()
+        self.add_payload('[ -e "$HOME/unblock" ]')
+        self.assertNotEqual(self.run_setup('--install').returncode, 0)
         self.assertFalse((self.base / 'claude-setup-complete').exists())
+        (self.home / 'unblock').touch()
+        result = self.run_setup('--install')
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == '__main__':

@@ -55,6 +55,7 @@ cp "$BIN_DIR/CodexModelBar" "$APP/Contents/MacOS/CodexModelBar"
 cp "$OUT/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 cp LICENSE LICENSING.md "$APP/Contents/Resources/"
 cp Resources/setup-claude.sh "$APP/Contents/Resources/"
+/bin/bash scripts/package-claude-bridge.sh "$APP/Contents/Resources" "$ARCH" "$OUT"
 sed -e "s/__VERSION__/$VERSION/" -e "s/__BUILD__/$BUILD_NUMBER/" -e "s/__BUNDLE_ID__/$BUNDLE_ID/" \
   Resources/Info.plist > "$APP/Contents/Info.plist"
 
