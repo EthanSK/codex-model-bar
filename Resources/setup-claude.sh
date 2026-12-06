@@ -8,26 +8,32 @@ COMPLETE="$BASE/claude-setup-complete"
 PLIST="$HOME/Library/LaunchAgents/com.codex-claude-bridge.plist"
 RESOURCES="$(cd "$(dirname "$0")" && pwd)"
 MODE="${1:---inspect}"
+case "$MODE" in --inspect|--install|--automatic) ;; *) exit 64 ;; esac
 
 existing_setup() {
   [ ! -e "$PLIST" ] && [ ! -L "$PLIST" ] || return 0
   /bin/launchctl print "gui/$(/usr/bin/id -u)/com.codex-claude-bridge" >/dev/null 2>&1
 }
 
-if existing_setup; then exit 10; fi
-CLAUDE="$(command -v claude || true)"
-[ -x "$CLAUDE" ] || exit 11
-# Keep sign-in in the native tool and check only its method and status. Neither
-# account identifiers nor credentials are needed, copied or written to the log.
-AUTH="$("$CLAUDE" auth status --json 2>/dev/null)" || exit 12
-[ "$(printf '%s' "$AUTH" | /usr/bin/plutil -extract loggedIn raw -o - -)" = true ] || exit 12
-[ "$(printf '%s' "$AUTH" | /usr/bin/plutil -extract authMethod raw -o - -)" = claude.ai ] || exit 12
-unset AUTH
+if [ "$MODE" != --inspect ] && existing_setup; then exit 10; fi
+# Removing a completed setup is an explicit opt-out. Manual setup can re-add it.
+if [ "$MODE" = --automatic ] && [ -f "$COMPLETE" ]; then exit 10; fi
+CLAUDE="$(command -v claude || printf '%s' "$HOME/.local/bin/claude")"
+if [ "$MODE" = --inspect ]; then
+  [ -x "$CLAUDE" ] || exit 11
+  # Native Claude Code owns the login. Inspect only status and method, without
+  # copying or logging account details. Installing the bridge needs neither.
+  AUTH="$("$CLAUDE" auth status --json 2>/dev/null)" || exit 12
+  [ "$(printf '%s' "$AUTH" | /usr/bin/plutil -extract loggedIn raw -o - -)" = true ] || exit 12
+  [ "$(printf '%s' "$AUTH" | /usr/bin/plutil -extract authMethod raw -o - -)" = claude.ai ] || exit 12
+  unset AUTH
+  if existing_setup; then exit 10; fi
+fi
 
 ARCH="$(/usr/bin/uname -m)"
 ARCHIVE="$RESOURCES/claude-bridge-$ARCH.zip"
 [ -f "$ARCHIVE" ] || exit 13
-[ "$MODE" = --install ] || exit 14
+[ "$MODE" != --inspect ] || exit 14
 
 PARENT="$BASE/Claude Bridge"
 mkdir -p "$PARENT"

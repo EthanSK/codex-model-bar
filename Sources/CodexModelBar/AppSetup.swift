@@ -1,5 +1,5 @@
 // First-launch setup supplies missing native shortcuts. Claude setup uses the
-// bundled bridge after the user chooses to connect an existing Claude login.
+// bundled bridge before Claude Code is installed; the native CLI owns sign-in.
 import AppKit
 
 final class AppSetup {
@@ -76,7 +76,8 @@ final class AppSetup {
         } catch { Log.info("setup shortcuts unchanged: \(error.localizedDescription)") }
     }
 
-    static func setupClaude(install: Bool, completion: @escaping @MainActor (ClaudeSetupResult) -> Void) {
+    static func setupClaude(install: Bool, automatic: Bool = false,
+                            completion: @escaping @MainActor (ClaudeSetupResult) -> Void) {
         let home = FileManager.default.homeDirectoryForCurrentUser
         // The native sign-in status check and installer run off the UI thread.
         DispatchQueue.global(qos: .utility).async {
@@ -99,7 +100,7 @@ final class AppSetup {
                 defer { if install { try? output.close() } }
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: "/bin/bash")
-                process.arguments = [script.path, install ? "--install" : "--inspect"]
+                process.arguments = [script.path, automatic ? "--automatic" : install ? "--install" : "--inspect"]
                 process.standardOutput = output
                 process.standardError = output
                 try process.run()
@@ -119,12 +120,12 @@ final class AppSetup {
         switch result {
         case .needsClaudeCode:
             alert.messageText = "Install Claude Code"
-            alert.informativeText = "Follow Anthropic’s install guide, then choose Set up Claude again."
+            alert.informativeText = "Install Claude Code using Anthropic’s guide, then sign in. Codex will use it automatically."
             alert.addButton(withTitle: "Open Install Guide")
             alert.addButton(withTitle: "Later")
         case .needsSignIn:
             alert.messageText = "Sign in to Claude Code"
-            alert.informativeText = "Run claude auth login in Terminal and sign in with your Claude subscription. Then choose Set up Claude again."
+            alert.informativeText = "Run claude auth login in Terminal and sign in with your Claude subscription. Codex will use that login automatically."
             alert.addButton(withTitle: "Copy Sign-in Command")
             alert.addButton(withTitle: "Later")
         case .ready:

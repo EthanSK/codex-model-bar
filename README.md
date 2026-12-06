@@ -49,11 +49,11 @@ On launch, setup adds missing **Increase reasoning effort** (`Command+Control+Up
 
 ### Claude and Gemini 4 Neon
 
-1. Right-click Model Bar and choose **Set up Claude**. If Claude Code is missing, open Anthropic’s install guide from the prompt.
-2. If you need to sign in, run `claude auth login` in Terminal and use your eligible Claude subscription. Return to **Set up Claude** and choose **Add Claude**.
-3. Quit and reopen Codex to see **Opus 5.5** and **Fable 5.2** in the picker.
+Model Bar sets up the bundled bridge on first launch. GPT works while Claude Code is missing. Quit and reopen Codex once after this initial setup to load the added models.
 
-The Mac download includes [Claude in Codex](https://github.com/EthanSK/claude-in-codex) and its own Node runtime. Setup needs no separate Node, npm or Git installation. Claude Code runs as published by Anthropic and handles account sign-in. The optional bridge is a local background service. It forwards GPT requests to OpenAI with your existing ChatGPT login and sends Claude requests to Claude Code. The installer keeps an existing service and supports the built-in OpenAI provider and custom providers using the standard ChatGPT endpoint. For setup errors, use **Open Setup Log** in the prompt.
+Install Claude Code and run `claude auth login` when you want to use Claude. **Opus 5.5** and **Fable 5.2** then use that login automatically through the running bridge. Right-click Model Bar and choose **Set up Claude** for install and sign-in help.
+
+The Mac download includes [Claude in Codex](https://github.com/EthanSK/claude-in-codex) and its own Node runtime. Setup needs no separate Node, npm or Git installation. Claude Code runs as published by Anthropic and handles account sign-in. The bridge is a local background service. It forwards GPT requests to OpenAI with your existing ChatGPT login and sends Claude requests to Claude Code. The installer keeps an existing service and supports the built-in OpenAI provider and custom providers using the standard ChatGPT endpoint. For setup errors, use **Open Setup Log** in the prompt. Removing a completed bridge setup is respected on later launches. Use **Set up Claude** and **Add Claude** to restore it deliberately.
 
 To remove a bridge installed through this setup, first finish any active Codex turns, then use the bundled uninstaller. Quit and reopen Codex after it restores the previous connection.
 

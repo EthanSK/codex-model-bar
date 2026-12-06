@@ -50,7 +50,8 @@ echo '{{"loggedIn":true,"authMethod":"{method}","email":"private@example.test"}}
         node.write_text('#!/bin/bash\n[ "$1" = --version ]\n')
         node.chmod(0o755)
         (payload / 'bridge/scripts/install.sh').write_text(
-            '#!/bin/bash\n[ "$1" = --packaged ] && [ -x "$2" ] && [ -x "$3" ] || exit 92\n'
+            '#!/bin/bash\n[ "$1" = --packaged ] && [ -x "$2" ] || exit 92\n'
+            '[ -x "$3" ] || [ "$3" = "$HOME/.local/bin/claude" ] || exit 92\n'
             + installer + '\n')
         subprocess.run(['/usr/bin/ditto', '-c', '-k', payload,
                         self.root / f'claude-bridge-{ARCHITECTURE}.zip'], check=True)
@@ -78,9 +79,9 @@ echo '{{"loggedIn":true,"authMethod":"{method}","email":"private@example.test"}}
         self.assertEqual(self.run_setup('--install').returncode, 10)
         self.assertFalse(self.base.exists())
 
-    def test_console_sign_in_does_not_enable_subscription_setup(self):
+    def test_console_sign_in_reports_subscription_sign_in_guidance(self):
         self.authenticate('anthropic-console')
-        self.assertEqual(self.run_setup('--install').returncode, 12)
+        self.assertEqual(self.run_setup().returncode, 12)
         self.assertFalse(self.base.exists())
 
     def test_signed_out_claude_reports_sign_in_without_changes(self):
@@ -118,6 +119,28 @@ echo '{{"loggedIn":true,"authMethod":"{method}","email":"private@example.test"}}
         (self.home / 'unblock').touch()
         result = self.run_setup('--install')
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_automatic_setup_precedes_claude_install_and_sign_in(self):
+        self.add_payload()
+        result = self.run_setup('--automatic')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        marker = self.base / 'claude-setup-complete'
+        before = marker.read_bytes()
+        self.tool('launchctl', 'exit 0')
+        self.assertEqual(self.run_setup().returncode, 11)
+        self.tool('claude', """echo '{"loggedIn":false}'; exit 1""")
+        self.assertEqual(self.run_setup().returncode, 12)
+        self.authenticate()
+        self.assertEqual(self.run_setup().returncode, 10)
+        self.assertEqual(marker.read_bytes(), before)
+
+    def test_automatic_setup_respects_a_removed_completed_installation(self):
+        self.base.mkdir(parents=True)
+        marker = self.base / 'claude-setup-complete'
+        marker.write_text('older completed setup')
+        self.assertEqual(self.run_setup('--automatic').returncode, 10)
+        self.assertEqual(marker.read_text(), 'older completed setup')
+        self.assertFalse((self.home / 'Library/LaunchAgents').exists())
 
 
 if __name__ == '__main__':

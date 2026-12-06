@@ -77,6 +77,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         updater = AppUpdater(mayInstall: { [weak self] in
             guard let self else { return false }
             return !self.switcher.isBusy && !self.reasoningSwitcher.isBusy && !self.speedSwitcher.isBusy
+                && !self.hasClaudeSetupInProgress
         })
         updater?.start()
         // Instant startup from the cached list, then refresh from Codex itself.
@@ -120,6 +121,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         trustTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             self?.updateTrustStatus(prompt: false)
         }
+        DispatchQueue.main.async { [weak self] in self?.runClaudeSetup(install: true, automatic: true) }
     }
 
     // MARK: - Layout and visibility
@@ -550,11 +552,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         let refresh = NSMenuItem(title: "Refresh models", action: #selector(refreshFromMenu), keyEquivalent: "")
         refresh.target = self
         menu.addItem(refresh)
-        if !AppSetup.claudeBridgeConfigured || deferredClaudeSetupResult != nil {
-            let setup = NSMenuItem(title: "Set up Claude…", action: #selector(setupClaude), keyEquivalent: "")
-            setup.target = self
-            menu.addItem(setup)
-        }
+        let setup = NSMenuItem(title: "Set up Claude…", action: #selector(setupClaude), keyEquivalent: "")
+        setup.target = self
+        menu.addItem(setup)
 
         menu.addItem(.separator())
         let check = NSMenuItem(title: "Check for updates…", action: #selector(checkForUpdates), keyEquivalent: "")
@@ -621,7 +621,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         guard let id = tracker.snapshot.focusedWindowID,
               let bar = bars[id], bar.panel?.isVisible == true else { return }
         UserDefaults.standard.set(true, forKey: key)
-        bar.view.showStatus("Right-click the bar to set up Claude")
+        bar.view.showStatus("Right-click the bar for Claude install and sign-in help")
     }
 
     @MainActor @objc private func setupClaude() {
@@ -634,13 +634,22 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     }
 
     @MainActor
-    private func runClaudeSetup(install: Bool) {
+    private func runClaudeSetup(install: Bool, automatic: Bool = false) {
         guard !hasClaudeSetupInProgress else { return }
         hasClaudeSetupInProgress = true
         let requestedAt = ProcessInfo.processInfo.systemUptime
-        AppSetup.setupClaude(install: install) { [weak self] result in
+        AppSetup.setupClaude(install: install, automatic: automatic) { [weak self] result in
             guard let self else { return }
             self.hasClaudeSetupInProgress = false
+            if automatic {
+                if result == .installed {
+                    self.refreshModels(forceAppServer: true)
+                    self.barViews.forEach { $0.showStatus("Reopen Codex once to load Claude") }
+                } else if result == .failed || result == .missingPayload {
+                    self.deferredClaudeSetupResult = result
+                }
+                return
+            }
             let foreground = NSWorkspace.shared.frontmostApplication?.processIdentifier
             guard !Keyboard.userInteracted(since: requestedAt), let foreground,
                   foreground == ProcessInfo.processInfo.processIdentifier

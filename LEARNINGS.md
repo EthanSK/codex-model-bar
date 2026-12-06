@@ -1,5 +1,11 @@
 # Learnings
 
+## 1.3.6: prepare the bridge before Claude Code is ready
+
+The bundled bridge can relay GPT before Claude Code is installed or signed in. Automatic first-launch setup runs without a modal and leaves an existing bridge untouched. A later Claude install is resolved through the LaunchAgent's normal CLI PATH; login remains owned by Claude Code. Codex needs one reopen after initial bridge setup, but a later CLI install/login needs no second setup action or bridge restart. Keep the completion marker as an opt-out when a user removes an installation, while the explicit setup action can re-add it.
+
+Isolated setup fixtures cover missing CLI, later login and deliberate removal. The bridge's same-server regression verifies GPT success, a missing-Claude failure, and Claude success after the executable appears without restarting that server. It uses fake providers and does not prove a fresh subscriber's OAuth flow.
+
 ## Local installer staging and interrupted ownership
 
 The source installer uses Foundation's destination-volume replacement directory; verify its actual filesystem and resolved Applications boundaries rather than inferring them from a temporary-looking path. Its disposable directory fixtures include a real native allocation without invoking the production installer or replacing a running app.
