@@ -72,6 +72,7 @@ for component in "$APP/Contents/Frameworks/Sparkle.framework/Versions/B/Autoupda
 done
 codesign --verify --deep --strict "$APP"
 "$APP/Contents/MacOS/CodexModelBar" --check-packaged-launch
+python3 Tests/packaged_bridge_test.py "$APP"
 # The release signer verifies this archive's hash against its exact source commit.
 ditto -c -k --keepParent "$APP" "$OUT/CodexModelBar-prebuilt.zip"
 python3 scripts/build-receipt.py "$OUT/CodexModelBar-prebuilt.zip"

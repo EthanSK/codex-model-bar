@@ -14,8 +14,12 @@ import zipfile
 
 def check_packaged_bridge(app: Path) -> None:
     resources = app / 'Contents/Resources'
-    for architecture in ('arm64', 'x86_64'):
-        with zipfile.ZipFile(resources / f'claude-bridge-{architecture}.zip') as archive:
+    archives = sorted(resources.glob('claude-bridge-*.zip'))
+    assert archives
+    for archive_path in archives:
+        architecture = archive_path.stem.removeprefix('claude-bridge-')
+        assert architecture in ('arm64', 'x86_64')
+        with zipfile.ZipFile(archive_path) as archive:
             required = {'node/bin/node', 'node/LICENSE', 'revision', 'bridge/LICENSE',
                         'bridge/src/server.js', 'bridge/node_modules/ws/LICENSE',
                         'bridge/scripts/install.sh', 'bridge/scripts/uninstall.sh'}
