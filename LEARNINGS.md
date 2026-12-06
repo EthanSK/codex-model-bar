@@ -1,5 +1,9 @@
 # Learnings
 
+## 1.4.0: curated defaults and provider setup
+
+The tracked model-defaults.json supplies first-use visibility and order; explicit saved choices win. Only the maintainer's opt-in local source binding exports later checkbox changes. It contains public IDs, never chat settings or accounts. New bridge packages include Gemini by default. Existing packages receive only model data after exact marker/plist ownership checks; explicit provider/full lists stay authoritative. Fake-provider tests prove missing-CLI help and later-install recovery without restarting the bridge. Permission and login errors are not evidence of a missing CLI.
+
 ## 1.3.6: prepare the bridge before Claude Code is ready
 
 The bundled bridge can relay GPT before Claude Code is installed or signed in. Automatic first-launch setup runs without a modal and leaves an existing bridge untouched. A later Claude install is resolved through the LaunchAgent's normal CLI PATH; login remains owned by Claude Code. Codex needs one reopen after initial bridge setup, but a later CLI install/login needs no second setup action or bridge restart. Keep the completion marker as an opt-out when a user removes an installation, while the explicit setup action can re-add it.

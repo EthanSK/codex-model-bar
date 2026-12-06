@@ -14,6 +14,9 @@ import zipfile
 
 def check_packaged_bridge(app: Path) -> None:
     resources = app / 'Contents/Resources'
+    profile = json.loads((resources / 'model-defaults.json').read_text())
+    assert set(profile) == {'schemaVersion', 'hiddenModelIDs', 'modelOrder'}
+    assert profile['schemaVersion'] == 1
     archives = sorted(resources.glob('claude-bridge-*.zip'))
     assert archives
     for archive_path in archives:
@@ -57,7 +60,7 @@ def check_packaged_bridge(app: Path) -> None:
                 else:
                     raise RuntimeError('Bundled bridge did not become healthy')
                 assert status['ok']
-                assert {'claude-opus-5-5', 'claude-fable-5-2'} <= set(status['models'])
+                assert {'claude-opus-5-5', 'claude-fable-5-2', 'gemini-4-neon'} <= set(status['models'])
                 assert not (home / '.codex').exists()
                 print('Bundled Node and bridge healthy in an empty home with no package tools on PATH')
             finally:

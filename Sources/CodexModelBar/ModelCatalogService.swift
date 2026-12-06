@@ -60,7 +60,9 @@ final class ModelCatalogService {
 
     func loadCachedModels() -> [CodexModel] {
         queue.sync {
-            let models = Self.merge(saved: readSavedModels(), observed: Self.readCodexCache(at: codexCacheURL))
+            let saved = readSavedModels()
+            let merged = Self.merge(saved: saved, observed: Self.readCodexCache(at: codexCacheURL))
+            let models = saved.isEmpty ? Preferences.modelDefaults.ordered(merged) : merged
             save(models)
             return models
         }
@@ -83,7 +85,8 @@ final class ModelCatalogService {
             let observed = forceAppServer
                 ? Self.merge(saved: cacheObserved, observed: fetched ?? [])
                 : Self.merge(saved: fetched ?? [], observed: cacheObserved)
-            let models = Self.merge(saved: saved, observed: observed)
+            let merged = Self.merge(saved: saved, observed: observed)
+            let models = saved.isEmpty ? Preferences.modelDefaults.ordered(merged) : merged
             let observedIDs = Set(observed.map(\.id))
             let retained = saved.filter { !observedIDs.contains($0.id) }.map(\.id)
             Log.info("catalog-refresh observed=[\(observed.map(\.id).joined(separator: ","))] retained=[\(retained.joined(separator: ","))] total=\(models.count)")

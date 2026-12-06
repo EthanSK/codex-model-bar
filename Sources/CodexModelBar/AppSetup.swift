@@ -3,6 +3,55 @@
 import AppKit
 
 final class AppSetup {
+    /// Installation is separate from account/model access; do not launch a turn to test either.
+    static func isAntigravityInstalled(home: URL = FileManager.default.homeDirectoryForCurrentUser,
+                                       path: String = ProcessInfo.processInfo.environment["PATH"] ?? "",
+                                       isExecutable: (String) -> Bool = {
+        var directory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: $0, isDirectory: &directory)
+            && !directory.boolValue && FileManager.default.isExecutableFile(atPath: $0)
+    }) -> Bool {
+        let configURL = home.appendingPathComponent(".codex-claude-bridge/config.json")
+        let config = (try? Data(contentsOf: configURL)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        let command = config?["antigravityPath"] as? String ?? "agy"
+        if command.contains("/") { return isExecutable(command) }
+        let directories = [home.appendingPathComponent(".local/bin").path, "/opt/homebrew/bin", "/usr/local/bin"]
+            + path.split(separator: ":").map(String.init)
+        return directories.contains { isExecutable(URL(fileURLWithPath: $0).appendingPathComponent(command).path) }
+    }
+
+    @MainActor
+    static func geminiSetupAlert(installed: Bool, listed: Bool) -> NSAlert {
+        let alert = NSAlert()
+        if !installed {
+            alert.messageText = "Install Antigravity CLI"
+            alert.informativeText = "Gemini 4 Neon runs through Antigravity CLI. Install it, then sign in with Google AI Pro or Ultra. Codex will use it automatically."
+            alert.addButton(withTitle: "Open Install Guide")
+            alert.addButton(withTitle: "Later")
+        } else if !listed {
+            alert.messageText = "Gemini 4 Neon isn't in Codex yet"
+            alert.informativeText = "Reopen Codex. If Neon is still missing, add it in the bridge settings."
+            alert.addButton(withTitle: "Open Setup Guide")
+            alert.addButton(withTitle: "Later")
+        } else {
+            alert.messageText = "Antigravity CLI is installed"
+            alert.informativeText = "Sign in with Google AI Pro or Ultra if you haven't. Codex will use that login automatically."
+            alert.addButton(withTitle: "Done")
+        }
+        return alert
+    }
+
+    @MainActor
+    static func showGeminiSetup(listed: Bool) {
+        let installed = isAntigravityInstalled()
+        let alert = geminiSetupAlert(installed: installed, listed: listed)
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let destination = !installed ? "https://antigravity.google/docs/getting-started/"
+            : !listed ? "https://github.com/EthanSK/claude-in-codex#optional-gemini-4-neon" : nil
+        if let destination, let url = URL(string: destination) { NSWorkspace.shared.open(url) }
+    }
+
     enum ClaudeSetupResult: Int32 {
         case installed = 0
         case existingBridge = 10
@@ -11,6 +60,7 @@ final class AppSetup {
         case missingPayload = 13
         case ready = 14
         case busy = 15
+        case updatedModels = 16
         case failed = 1
     }
 
@@ -129,13 +179,13 @@ final class AppSetup {
             alert.addButton(withTitle: "Copy Sign-in Command")
             alert.addButton(withTitle: "Later")
         case .ready:
-            alert.messageText = "Add Claude to Codex?"
-            alert.informativeText = "Claude and GPT requests will go through a local service on your Mac. GPT will still use your ChatGPT account. Reopen Codex after setup to see Claude in the picker."
-            alert.addButton(withTitle: "Add Claude")
+            alert.messageText = "Add Claude and Gemini to Codex?"
+            alert.informativeText = "Claude and Gemini requests will go through a local service on your Mac. GPT will still use your ChatGPT account. Reopen Codex after setup to see them in the picker."
+            alert.addButton(withTitle: "Add")
             alert.addButton(withTitle: "Cancel")
-        case .installed:
-            alert.messageText = "Claude setup completed"
-            alert.informativeText = "Quit and reopen Codex to see the Claude models."
+        case .installed, .updatedModels:
+            alert.messageText = "Claude and Gemini setup completed"
+            alert.informativeText = "Quit and reopen Codex to see Claude and Gemini."
             alert.addButton(withTitle: "Done")
         case .existingBridge:
             alert.messageText = "A Claude bridge is already set up"

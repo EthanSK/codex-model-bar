@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Exercise first-run setup in a disposable home with inert auth and service checks."""
 import os
+import json
+import plistlib
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -10,6 +13,62 @@ ROOT = Path(__file__).resolve().parent.parent
 ARCHITECTURE = os.uname().machine
 REVISION = (ROOT / 'Resources/claude-bridge-revision').read_text().strip()
 IDENTITY = f'{REVISION}-node22.23.5-{ARCHITECTURE}'
+
+
+class ModelDefaultsCaptureTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='model-defaults-capture-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        (self.root / 'scripts').mkdir()
+        (self.root / 'Resources').mkdir()
+        self.profile = self.root / 'Resources/model-defaults.json'
+        self.profile.write_text(json.dumps({'schemaVersion': 1, 'hiddenModelIDs': [], 'modelOrder': []}))
+        self.commands = self.root / 'commands'
+        defaults = self.root / 'defaults'
+        defaults.write_text(f'#!/bin/sh\necho "$*" >> "{self.commands}"\n')
+        defaults.chmod(0o755)
+        script = (ROOT / 'scripts/capture-model-defaults.sh').read_text()
+        self.script = self.root / 'scripts/capture-model-defaults.sh'
+        self.script.write_text(script.replace('/usr/bin/defaults', str(defaults)))
+        self.app = self.root / 'Candidate.app'
+        (self.app / 'Contents/MacOS').mkdir(parents=True)
+
+    def candidate(self, capable=True):
+        data = self.root / 'snapshot.json'
+        data.write_text(json.dumps({'schemaVersion': 1, 'hiddenModelIDs': ['gpt-old'], 'modelOrder': ['gemini-4-neon']}))
+        info = '{"modelDefaultsExport":1}' if capable else '{"build":"68"}'
+        binary = self.app / 'Contents/MacOS/CodexModelBar'
+        binary.write_text(f'''#!/bin/bash
+case "$1" in
+--check-packaged-launch) echo '{info}' ;;
+--export-model-defaults-v1) cat '{data}' ;;
+*) exit 91 ;;
+esac
+''')
+        binary.chmod(0o755)
+
+    def run_capture(self, mode='--capture'):
+        return subprocess.run(['/bin/bash', self.script, self.app, mode], capture_output=True, text=True)
+
+    def test_capture_writes_only_profile_and_binding_is_explicit(self):
+        self.candidate()
+        self.assertEqual(self.run_capture().returncode, 0)
+        self.assertEqual(json.loads(self.profile.read_text())['modelOrder'], ['gemini-4-neon'])
+        self.assertFalse(self.commands.exists())
+        self.assertEqual(self.run_capture('--bind-maintainer').returncode, 0)
+        self.assertIn(str(self.profile), self.commands.read_text())
+
+    def test_old_binary_and_foreign_profile_are_preserved(self):
+        self.candidate(False)
+        before = self.profile.read_bytes()
+        self.assertNotEqual(self.run_capture().returncode, 0)
+        self.assertEqual(self.profile.read_bytes(), before)
+        self.candidate()
+        self.profile.write_text('{"schemaVersion":2,"private":"preserve"}')
+        before = self.profile.read_bytes()
+        self.assertNotEqual(self.run_capture().returncode, 0)
+        self.assertEqual(self.profile.read_bytes(), before)
 
 
 class ClaudeSetupTests(unittest.TestCase):
@@ -45,6 +104,9 @@ echo '{{"loggedIn":true,"authMethod":"{method}","email":"private@example.test"}}
         payload = self.root / 'fixture'
         (payload / 'node/bin').mkdir(parents=True)
         (payload / 'bridge/scripts').mkdir(parents=True)
+        (payload / 'bridge/src').mkdir(parents=True)
+        (payload / 'bridge/src/models.json').write_text(json.dumps([
+            {'slug': 'gemini-4-neon', 'displayName': 'Gemini 4 Neon', 'antigravityModel': 'gemini-4-neon'}]))
         (payload / 'revision').write_text(IDENTITY + '\n')
         node = payload / 'node/bin/node'
         node.write_text('#!/bin/bash\n[ "$1" = --version ]\n')
@@ -61,6 +123,63 @@ echo '{{"loggedIn":true,"authMethod":"{method}","email":"private@example.test"}}
                                 capture_output=True, text=True, timeout=10)
         self.assertNotIn('private@example.test', result.stdout + result.stderr)
         return result
+
+    def owned_package(self, config):
+        self.add_payload()
+        runtime = self.base / 'Claude Bridge' / IDENTITY
+        (runtime / 'node/bin').mkdir(parents=True)
+        (runtime / 'bridge/src').mkdir(parents=True)
+        actual_node = subprocess.check_output(['node', '-p', 'process.execPath'], text=True).strip()
+        (runtime / 'node/bin/node').symlink_to(actual_node)
+        (runtime / 'bridge/src/antigravityAdapter.js').write_text('fixture, never executed')
+        (runtime / 'bridge/src/models.json').write_text('[]')
+        (self.base / 'claude-setup-complete').write_text(IDENTITY)
+        plist = self.home / 'Library/LaunchAgents/com.codex-claude-bridge.plist'
+        plist.parent.mkdir(parents=True)
+        plist.write_bytes(plistlib.dumps({'ProgramArguments': [str(runtime / 'node/bin/node'), str(runtime / 'bridge/src/server.js')]}))
+        config_path = self.home / '.codex-claude-bridge/config.json'
+        config_path.parent.mkdir(parents=True)
+        config_path.write_text(json.dumps(config))
+        return plist, config_path
+
+    def test_owned_older_package_gets_model_data_without_replacing_its_service(self):
+        original = {'port': 18787, 'claudePath': 'claude', 'unrelated': 'keep'}
+        plist, config = self.owned_package(original)
+        service_before = plist.read_bytes()
+        result = self.run_setup('--automatic')
+        self.assertEqual(result.returncode, 16, result.stderr)
+        updated = json.loads(config.read_text())
+        self.assertEqual({k: updated[k] for k in original}, original)
+        self.assertEqual(updated['antigravityModels'][0]['slug'], 'gemini-4-neon')
+        self.assertEqual(plist.read_bytes(), service_before)
+        before = config.read_bytes()
+        self.assertEqual(self.run_setup('--automatic').returncode, 10)
+        self.assertEqual(config.read_bytes(), before)
+        changed = json.loads(before)
+        changed['antigravityModels'] = []
+        config.write_text(json.dumps(changed))
+        before = config.read_bytes()
+        self.assertEqual(self.run_setup('--automatic').returncode, 10)
+        self.assertEqual(config.read_bytes(), before)
+
+    def test_owned_package_preserves_explicit_provider_and_catalogue_choices(self):
+        for settings in ({'antigravityModels': []}, {'models': []}):
+            if self.base.exists():
+                shutil.rmtree(self.base)
+                shutil.rmtree(self.home / 'Library/LaunchAgents')
+                shutil.rmtree(self.home / '.codex-claude-bridge')
+                shutil.rmtree(self.root / 'fixture')
+            _, config = self.owned_package(settings)
+            before = config.read_bytes()
+            self.assertEqual(self.run_setup('--automatic').returncode, 10)
+            self.assertEqual(config.read_bytes(), before)
+
+    def test_marker_does_not_grant_ownership_of_another_service(self):
+        plist, config = self.owned_package({})
+        plist.write_bytes(plistlib.dumps({'ProgramArguments': ['/usr/local/bin/node', '/other/server.js']}))
+        before = config.read_bytes()
+        self.assertEqual(self.run_setup('--automatic').returncode, 10)
+        self.assertEqual(config.read_bytes(), before)
 
     def test_empty_home_reports_missing_claude_without_changes(self):
         self.assertEqual(self.run_setup().returncode, 11)

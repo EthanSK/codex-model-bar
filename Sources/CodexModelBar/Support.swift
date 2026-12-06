@@ -57,10 +57,41 @@ enum Log {
 /// User preferences, stored in the app's standard UserDefaults domain.
 enum Preferences {
     private static let hiddenKey = "hiddenModelIDs"
+    static let modelDefaults: ModelDefaults = {
+        guard let url = Bundle.main.url(forResource: "model-defaults", withExtension: "json"),
+              let data = try? Data(contentsOf: url), let value = try? ModelDefaults.read(data) else { return ModelDefaults() }
+        return value
+    }()
+
+    static func hiddenModelIDs(in defaults: UserDefaults, factory: ModelDefaults) -> Set<String> {
+        Set(defaults.stringArray(forKey: hiddenKey) ?? factory.hiddenModelIDs)
+    }
 
     /// Model ids the user unticked in the right-click Models menu.
     static var hiddenModelIDs: Set<String> {
-        get { Set(UserDefaults.standard.stringArray(forKey: hiddenKey) ?? []) }
+        get { hiddenModelIDs(in: .standard, factory: modelDefaults) }
         set { UserDefaults.standard.set(Array(newValue).sorted(), forKey: hiddenKey) }
+    }
+
+    static func snapshotModelDefaults(models: [CodexModel], defaults: UserDefaults = .standard) -> ModelDefaults {
+        let hidden = hiddenModelIDs(in: defaults, factory: modelDefaults)
+            .union(models.filter(\.hidden).map(\.id))
+        return ModelDefaults(hiddenModelIDs: Array(hidden), modelOrder: models.map(\.id))
+    }
+
+    /// Opt-in maintainer export. Ordinary installations have no source destination.
+    static func publishModelDefaults(models: [CodexModel], defaults: UserDefaults = .standard) {
+        guard let path = defaults.string(forKey: "maintainerModelDefaultsPath") else { return }
+        let url = URL(fileURLWithPath: path)
+        do {
+            let before = try Data(contentsOf: url)
+            _ = try ModelDefaults.read(before) // Refuse unknown schemas/fields instead of overwriting them.
+            let profile = snapshotModelDefaults(models: models, defaults: defaults)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let next = try encoder.encode(profile)
+            guard try Data(contentsOf: url) == before else { throw CocoaError(.fileWriteFileExists) }
+            if next != before { try next.write(to: url, options: .atomic) }
+        } catch { Log.info("model defaults export unavailable: \(error.localizedDescription)") }
     }
 }

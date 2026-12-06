@@ -15,7 +15,52 @@ existing_setup() {
   /bin/launchctl print "gui/$(/usr/bin/id -u)/com.codex-claude-bridge" >/dev/null 2>&1
 }
 
-if [ "$MODE" != --inspect ] && existing_setup; then exit 10; fi
+update_packaged_model_defaults() {
+  # Add only model data to an older Model Bar-owned package. Its existing hot
+  # catalogue reload handles this without replacing or restarting the service.
+  [ -f "$COMPLETE" ] && [ -f "$PLIST" ] || return 0
+  local identity runtime node program archive routes
+  identity="$(cat "$COMPLETE")"
+  [[ "$identity" =~ ^[a-f0-9]{40}-node[0-9.]+-(arm64|x86_64)$ ]] || return 0
+  runtime="$BASE/Claude Bridge/$identity"
+  node="$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:0' "$PLIST" 2>/dev/null)" || return 0
+  program="$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:1' "$PLIST" 2>/dev/null)" || return 0
+  [ "$node" = "$runtime/node/bin/node" ] && [ "$program" = "$runtime/bridge/src/server.js" ] || return 0
+  [ -x "$node" ] && [ -f "$runtime/bridge/src/antigravityAdapter.js" ] || return 0
+  archive="$RESOURCES/claude-bridge-$(/usr/bin/uname -m).zip"
+  [ -f "$archive" ] || return 0
+  routes="$(/usr/bin/unzip -p "$archive" bridge/src/models.json)" || return 0
+  "$node" -e '
+    const fs=require("fs"), crypto=require("crypto");
+    const file=process.argv[1], defaults=JSON.parse(process.argv[2]);
+    if (!fs.existsSync(file) || fs.lstatSync(file).isSymbolicLink()) process.exit(0);
+    const before=fs.readFileSync(file,"utf8");
+    let user; try { user=JSON.parse(before); } catch { process.exit(0); }
+    if (!user || typeof user!=="object" || Array.isArray(user)) process.exit(0);
+    if (Object.hasOwn(user,"models")) process.exit(0);
+    const hasProvider=Object.hasOwn(user,"antigravityModels");
+    if (hasProvider && JSON.stringify(user.antigravityModels)!==JSON.stringify(user.modelBarDefaultAntigravityModels)) process.exit(0);
+    const models=defaults.filter(model=>model.antigravityModel);
+    if (!models.length) process.exit(0);
+    const current=hasProvider ? user.antigravityModels
+      : JSON.parse(fs.readFileSync(process.argv[3],"utf8")).filter(model=>model.antigravityModel);
+    if (JSON.stringify(current)===JSON.stringify(models)) process.exit(0);
+    const temporary=file+".model-bar-"+crypto.randomUUID();
+    try {
+      fs.writeFileSync(temporary,JSON.stringify({...user,antigravityModels:models,modelBarDefaultAntigravityModels:models},null,2)+"\n",
+        {flag:"wx",mode:fs.statSync(file).mode&0o777});
+      if (fs.readFileSync(file,"utf8")!==before) throw new Error("Bridge settings changed during setup");
+      fs.renameSync(temporary,file);
+      console.error("Added default Gemini model data to the existing packaged bridge; service unchanged.");
+      process.exitCode=16;
+    } finally { if (fs.existsSync(temporary)) fs.unlinkSync(temporary); }
+  ' "$HOME/.codex-claude-bridge/config.json" "$routes" "$runtime/bridge/src/models.json"
+}
+
+if [ "$MODE" != --inspect ] && existing_setup; then
+  update_packaged_model_defaults
+  exit 10
+fi
 # Removing a completed setup is an explicit opt-out. Manual setup can re-add it.
 if [ "$MODE" = --automatic ] && [ -f "$COMPLETE" ]; then exit 10; fi
 CLAUDE="$(command -v claude || printf '%s' "$HOME/.local/bin/claude")"

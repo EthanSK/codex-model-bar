@@ -49,11 +49,11 @@ On launch, setup adds missing **Increase reasoning effort** (`Command+Control+Up
 
 ### Claude and Gemini 4 Neon
 
-Model Bar sets up the bundled bridge on first launch. GPT works while Claude Code is missing. Quit and reopen Codex once after this initial setup to load the added models.
+Model Bar sets up the bundled bridge on first launch, including Claude and Gemini 4 Neon. GPT works while their CLIs are missing. Quit and reopen Codex once after this initial setup to load the added models.
 
 Install Claude Code and run `claude auth login` when you want to use Claude. **Opus 5.5** and **Fable 5.2** then use that login automatically through the running bridge. Right-click Model Bar and choose **Set up Claude** for install and sign-in help.
 
-The Mac download includes [Claude in Codex](https://github.com/EthanSK/claude-in-codex) and its own Node runtime. Setup needs no separate Node, npm or Git installation. Claude Code runs as published by Anthropic and handles account sign-in. The bridge is a local background service. It forwards GPT requests to OpenAI with your existing ChatGPT login and sends Claude requests to Claude Code. The installer keeps an existing service and supports the built-in OpenAI provider and custom providers using the standard ChatGPT endpoint. For setup errors, use **Open Setup Log** in the prompt. Removing a completed bridge setup is respected on later launches. Use **Set up Claude** and **Add Claude** to restore it deliberately.
+The Mac download includes [Claude in Codex](https://github.com/EthanSK/claude-in-codex) and its own Node runtime. Setup needs no separate Node, npm or Git installation. Claude Code runs as published by Anthropic and handles account sign-in. The bridge is a local background service. It forwards GPT requests to OpenAI with your existing ChatGPT login, sends Claude requests to Claude Code and sends Gemini requests to Antigravity CLI. The installer keeps an existing service and supports the built-in OpenAI provider and custom providers using the standard ChatGPT endpoint. For setup errors, use **Open Setup Log** in the prompt. Removing a completed bridge setup is respected on later launches. Either setup menu can restore it through **Add**.
 
 To remove a bridge installed through this setup, first finish any active Codex turns, then use the bundled uninstaller. Quit and reopen Codex after it restores the previous connection.
 
@@ -63,7 +63,9 @@ runtime="$base/Claude Bridge/$(cat "$base/claude-setup-complete")"
 PATH="$runtime/node/bin:$PATH" bash "$runtime/bridge/scripts/uninstall.sh"
 ```
 
-Gemini 4 Neon is optional. Install Antigravity CLI, sign in with an eligible Google AI Pro or Ultra subscription, and enable Neon in the bridge. Once Codex offers Neon in its model picker, the bar can show it too. [Gemini 4 Neon setup](https://github.com/EthanSK/claude-in-codex#optional-gemini-4-neon)
+Gemini 4 Neon is included in new setups without editing bridge settings. Install [Antigravity CLI](https://antigravity.google/docs/getting-started/) and sign in with an eligible Google AI Pro or Ultra subscription when you want to use it. Right-click Model Bar and choose **Set up Gemini** for help. Sending to a model whose CLI is missing shows an install link; install and sign in, then send again. No second bridge setup or restart is needed. Existing explicit provider lists, including an empty list, are preserved. Older Model Bar-owned bridge packages can receive the default Gemini model data without replacing their running service; custom services are left alone. [More Gemini setup details](https://github.com/EthanSK/claude-in-codex#optional-gemini-4-neon)
+
+New users start with the release's curated visible models and order. Saved show/hide choices and saved order stay local, and an update never chooses a model, reasoning level or speed for a chat.
 
 ### Model list and switching
 
@@ -117,6 +119,10 @@ This button requires [H Chat](https://github.com/EthanSK/hello-chat) build 1054 
 - Source builds use your local signing identity. Public downloads pass Developer ID signing, Apple notarization and Sparkle feed signing before publication.
 
 ## Develop
+
+### Curated model defaults
+
+`Resources/model-defaults.json` is the release source for initial visibility and order. It contains public model IDs only. Builds and CI read this tracked file, never the builder's preferences. To capture the maintainer's current choices with a current app candidate, run `scripts/capture-model-defaults.sh '/path/to/Codex Model Bar.app'`. Add `--bind-maintainer` to make later Models-menu checkbox changes on that Mac update the same source file automatically. This binding is a private local preference; ordinary installations never write source. Review and publish the resulting diff through the normal release workflow. Chat model, reasoning, speed, accounts and local paths are excluded.
 
 The toolbar reads live model titles every 250 ms while Codex is frontmost, but reuses attached composer controls for up to five seconds. Focus changes, actions and detached controls force discovery immediately. A missing composer backs off to one full walk per second. Embedded browser trees are excluded, and each AX queue work item drains its temporary Cocoa objects. The bounded diagnostic log records scan node counts and duration, plus this process's current/peak memory footprint once a minute, without chat or draft text.
 

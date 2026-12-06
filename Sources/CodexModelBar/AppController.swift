@@ -555,6 +555,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         let setup = NSMenuItem(title: "Set up Claude…", action: #selector(setupClaude), keyEquivalent: "")
         setup.target = self
         menu.addItem(setup)
+        let gemini = NSMenuItem(title: "Set up Gemini…", action: #selector(setupGemini), keyEquivalent: "")
+        gemini.target = self
+        menu.addItem(gemini)
 
         menu.addItem(.separator())
         let check = NSMenuItem(title: "Check for updates…", action: #selector(checkForUpdates), keyEquivalent: "")
@@ -605,6 +608,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         var hidden = Preferences.hiddenModelIDs
         if hidden.contains(id) { hidden.remove(id) } else { hidden.insert(id) }
         Preferences.hiddenModelIDs = hidden
+        Preferences.publishModelDefaults(models: allModels)
         barViews.forEach { $0.setModels(visibleModels) }
         layout(for: tracker.snapshot)
     }
@@ -621,7 +625,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         guard let id = tracker.snapshot.focusedWindowID,
               let bar = bars[id], bar.panel?.isVisible == true else { return }
         UserDefaults.standard.set(true, forKey: key)
-        bar.view.showStatus("Right-click the bar for Claude install and sign-in help")
+        bar.view.showStatus("Right-click the bar for Claude and Gemini setup help")
+    }
+
+    @MainActor @objc private func setupGemini() {
+        if !AppSetup.claudeBridgeConfigured {
+            AppSetup.showClaudeSetupResult(.ready) { self.runClaudeSetup(install: true) }
+        } else {
+            AppSetup.showGeminiSetup(listed: allModels.contains { $0.id.hasPrefix("gemini-") && !$0.hidden })
+        }
     }
 
     @MainActor @objc private func setupClaude() {
@@ -642,9 +654,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
             guard let self else { return }
             self.hasClaudeSetupInProgress = false
             if automatic {
-                if result == .installed {
+                if result == .installed || result == .updatedModels {
                     self.refreshModels(forceAppServer: true)
-                    self.barViews.forEach { $0.showStatus("Reopen Codex once to load Claude") }
+                    self.barViews.forEach { $0.showStatus("Reopen Codex once to load Claude and Gemini") }
                 } else if result == .failed || result == .missingPayload {
                     self.deferredClaudeSetupResult = result
                 }
