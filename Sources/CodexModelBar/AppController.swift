@@ -42,6 +42,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     private let reasoningSwitcher = ReasoningSwitcher()
     private let speedSwitcher = SpeedSwitcher()
     private let composerOutline = ComposerOutline()
+    private let paneClickFocus = PaneClickFocusController()
     private lazy var voiceSpeedCommand = VoiceSpeedCommand { [weak self] request, reply in
         guard let self else { reply(VoiceSpeedReceipt(request, reason: "bar-unavailable")); return }
         self.selectVoiceSpeed(request, reply: reply)
@@ -112,7 +113,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         }
         watcher.onFocusedWindowChange = { [weak self] in self?.tracker.fullScan() }
         tracker.onChange = { [weak self] snapshot in self?.layout(for: snapshot) }
-        tracker.start() // Click-to-focus was removed after unreliable live targeting; do not restore a guessed pane resolver (task 01a0d315-7d5e-7be0-bc08-80626ca0729b).
+        tracker.start() // The former guessed click resolver stays removed; PaneClickFocusController now requires the live Conversation proof from Agent Flow's helper (task 01a250e2-0e71-7581-9664-340fb0c2b7e3).
+        paneClickFocus.start()
         voiceChatJump.start()
         voiceSpeedCommand.start()
         voiceSetupCommand.start()
