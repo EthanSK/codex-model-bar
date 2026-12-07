@@ -303,7 +303,7 @@ final class CodexWindowTracker {
     }
 
     /// CG bounds (top-left origin) → Cocoa frame (bottom-left origin of the primary screen).
-    private static func cocoa(_ bounds: CGRect) -> CGRect {
+    static func cocoa(_ bounds: CGRect) -> CGRect {
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
         return CoordinateConversion.cocoaRect(fromCGBounds: bounds, primaryScreenHeight: primaryHeight)
     }

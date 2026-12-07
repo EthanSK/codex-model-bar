@@ -57,6 +57,10 @@ enum Log {
 /// User preferences, stored in the app's standard UserDefaults domain.
 enum Preferences {
     private static let hiddenKey = "hiddenModelIDs"
+    private static let outlineShownKey = "composerOutlineShown"
+    private static let outlineColorKey = "composerOutlineColor"
+    private static let outlineThicknessKey = "composerOutlineThickness"
+    private static let outlineGlowKey = "composerOutlineGlow"
     static let modelDefaults: ModelDefaults = {
         guard let url = Bundle.main.url(forResource: "model-defaults", withExtension: "json"),
               let data = try? Data(contentsOf: url), let value = try? ModelDefaults.read(data) else { return ModelDefaults() }
@@ -71,6 +75,23 @@ enum Preferences {
     static var hiddenModelIDs: Set<String> {
         get { hiddenModelIDs(in: .standard, factory: modelDefaults) }
         set { UserDefaults.standard.set(Array(newValue).sorted(), forKey: hiddenKey) }
+    }
+
+    /// The composer outline's look from the right-click menu; an unset choice keeps its default. — Claude Opus 5.5
+    static func composerOutline(in defaults: UserDefaults) -> ComposerOutlineStyle {
+        let standard = ComposerOutlineStyle()
+        return ComposerOutlineStyle(
+            isShown: defaults.object(forKey: outlineShownKey) as? Bool ?? standard.isShown,
+            color: defaults.string(forKey: outlineColorKey).flatMap(ComposerOutlineStyle.Color.init(rawValue:)) ?? standard.color,
+            thickness: defaults.string(forKey: outlineThicknessKey).flatMap(ComposerOutlineStyle.Thickness.init(rawValue:)) ?? standard.thickness,
+            glows: defaults.object(forKey: outlineGlowKey) as? Bool ?? standard.glows)
+    }
+
+    static func saveComposerOutline(_ style: ComposerOutlineStyle, in defaults: UserDefaults) {
+        defaults.set(style.isShown, forKey: outlineShownKey)
+        defaults.set(style.color.rawValue, forKey: outlineColorKey)
+        defaults.set(style.thickness.rawValue, forKey: outlineThicknessKey)
+        defaults.set(style.glows, forKey: outlineGlowKey)
     }
 
     static func snapshotModelDefaults(models: [CodexModel], defaults: UserDefaults = .standard) -> ModelDefaults {

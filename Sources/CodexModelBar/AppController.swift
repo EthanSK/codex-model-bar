@@ -41,6 +41,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     private let switcher = ModelSwitcher()
     private let reasoningSwitcher = ReasoningSwitcher()
     private let speedSwitcher = SpeedSwitcher()
+    private let composerOutline = ComposerOutline()
     private lazy var voiceSpeedCommand = VoiceSpeedCommand { [weak self] request, reply in
         guard let self else { reply(VoiceSpeedReceipt(request, reason: "bar-unavailable")); return }
         self.selectVoiceSpeed(request, reply: reply)
@@ -107,6 +108,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         }
         watcher.onFocusChange = { [weak self] in
             self?.barViews.forEach { $0.cancelReasoningPreview() }
+            self?.composerOutline.refresh()
         }
         watcher.onFocusedWindowChange = { [weak self] in self?.tracker.fullScan() }
         tracker.onChange = { [weak self] snapshot in self?.layout(for: snapshot) }
@@ -129,6 +131,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     /// Positions or hides one bar per Codex window for the latest tracker snapshot.
     private func layout(for snapshot: CodexWindowTracker.Snapshot) {
         watcher.update(pid: snapshot.codexIsFrontmost ? snapshot.codexPID : nil, models: allModels)
+        composerOutline.update(for: snapshot)
 
         let shownWindows = snapshot.shouldShowToolbar ? snapshot.taskWindows.filter { !$0.isMostlyCovered } : [] // A covered window's bar hides; it would otherwise float over the window hiding it (Ethan's multi-window default, Claude session 1b5d58ef).
         var shownWindowIDs = Set<CGWindowID>()
@@ -558,6 +561,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         let gemini = NSMenuItem(title: "Set up Gemini…", action: #selector(setupGemini), keyEquivalent: "")
         gemini.target = self
         menu.addItem(gemini)
+        menu.addItem(.separator())
+        menu.addItem(composerOutline.menuItem())
 
         menu.addItem(.separator())
         let check = NSMenuItem(title: "Check for updates…", action: #selector(checkForUpdates), keyEquivalent: "")
