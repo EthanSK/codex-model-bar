@@ -47,4 +47,19 @@ final class ComposerOutlineTests: XCTestCase {
         XCTAssertTrue(panel.styleMask.contains(.nonactivatingPanel))
         XCTAssertFalse(panel.isOpaque)
     }
+
+    func testAgentFlowCanHoldTheKeyboardOnlyWhileCodexStaysFrontmost() {
+        let codexPID: pid_t = 101
+        let agentFlowPID: pid_t = 202
+        let otherPID: pid_t = 303
+        let agentFlowPIDs: Set<pid_t> = [agentFlowPID]
+        XCTAssertTrue(ComposerOutline.hasOutlineKeyboardContext(codexPID: codexPID, frontmostPID: codexPID, keyboardOwnerPID: codexPID, agentFlowPIDs: agentFlowPIDs))
+        XCTAssertTrue(ComposerOutline.hasOutlineKeyboardContext(codexPID: codexPID, frontmostPID: codexPID, keyboardOwnerPID: agentFlowPID, agentFlowPIDs: agentFlowPIDs))
+        XCTAssertFalse(ComposerOutline.hasOutlineKeyboardContext(codexPID: codexPID, frontmostPID: otherPID, keyboardOwnerPID: agentFlowPID, agentFlowPIDs: agentFlowPIDs))
+        XCTAssertFalse(ComposerOutline.hasOutlineKeyboardContext(codexPID: codexPID, frontmostPID: agentFlowPID, keyboardOwnerPID: agentFlowPID, agentFlowPIDs: agentFlowPIDs))
+        XCTAssertFalse(ComposerOutline.hasOutlineKeyboardContext(codexPID: codexPID, frontmostPID: codexPID, keyboardOwnerPID: otherPID, agentFlowPIDs: agentFlowPIDs))
+        XCTAssertFalse(ComposerOutline.hasOutlineKeyboardContext(codexPID: codexPID, frontmostPID: codexPID, keyboardOwnerPID: agentFlowPID, agentFlowPIDs: []))
+        XCTAssertFalse(ComposerOutline.hasOutlineKeyboardContext(codexPID: codexPID, frontmostPID: nil, keyboardOwnerPID: codexPID, agentFlowPIDs: agentFlowPIDs))
+        XCTAssertFalse(ComposerOutline.hasOutlineKeyboardContext(codexPID: codexPID, frontmostPID: codexPID, keyboardOwnerPID: nil, agentFlowPIDs: agentFlowPIDs))
+    }
 }

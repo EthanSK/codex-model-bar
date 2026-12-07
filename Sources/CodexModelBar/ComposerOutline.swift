@@ -4,9 +4,9 @@ import QuartzCore
 import CodexModelBarCore
 import CodexNativeControls
 
-/// Draws a coloured outline around the Codex composer that has the keyboard, so Ethan can see at a glance which input (main or side pane) he is typing into.
+/// Draws a coloured outline around Codex's own focused composer, including while Agent Flow's typing panel holds the keyboard, so Ethan can see the normal paste destination in either pane.
 ///
-/// It reads focus only: it never moves focus, reads draft text or changes a macOS setting. — Claude Opus 5.5
+/// It reads focus only: it never moves focus, reads draft text or changes a macOS setting. — Claude Opus 5.5; GPT-6.1 Sol
 final class ComposerOutline: NSObject {
     private(set) var style: ComposerOutlineStyle
     private let defaults: UserDefaults
@@ -14,6 +14,7 @@ final class ComposerOutline: NSObject {
     private var composerBounds: CGRect? // The outlined composer box in top-left screen coordinates, as Accessibility and the tracker report them; nil while hidden.
     private var snapshot = CodexWindowTracker.Snapshot(codexPID: nil, windowFrame: nil, codexIsFrontmost: false)
     private var trackedInput: AXUIElement? // The last outlined composer. While it stays focused, following it needs no ancestor walk.
+    private var trackedKeyboardOwnerPID: pid_t? // Logs a keyboard handoff once, rather than on every geometry read.
     private var timer: Timer?
     private var readInFlight = false
     private var readPending = false
@@ -29,7 +30,7 @@ final class ComposerOutline: NSObject {
     /// Follows the window tracker. Hides at once when Codex stops being the frontmost app, and reads focus again when it returns. — Claude Opus 5.5
     func update(for snapshot: CodexWindowTracker.Snapshot) {
         self.snapshot = snapshot
-        guard style.isShown, snapshot.codexIsFrontmost, snapshot.codexPID != nil else { // Codex-only, including while Agent Flow is in front. Ethan rejected system-wide Full Keyboard Access for this because its focus ring appeared over other apps too; do not reintroduce it (2026-12-07, Codex chat 01a250e2-0e71-7581-9664-340fb0c2b7e3).
+        guard style.isShown, snapshot.codexIsFrontmost, snapshot.codexPID != nil else { // Codex must stay frontmost; its actual focused input also remains outlined while Agent Flow's non-activating typing panel holds the keyboard. Ethan rejected system-wide Full Keyboard Access because its ring appeared over other apps; do not reintroduce it (2026-12-07, Codex chat 01a250e2-0e71-7581-9664-340fb0c2b7e3).
             stopWatching(reason: style.isShown ? "codex-not-frontmost" : "turned-off")
             return
         }
@@ -42,7 +43,7 @@ final class ComposerOutline: NSObject {
         refresh()
     }
 
-    /// Reads which composer has the keyboard. Codex's focus notifications call this so the outline moves as soon as focus does. — Claude Opus 5.5
+    /// Reads Codex's own focused composer. Its focus notifications move the outline as soon as focus does. — Claude Opus 5.5; GPT-6.1 Sol
     func refresh() {
         guard style.isShown, snapshot.codexIsFrontmost, let pid = snapshot.codexPID, AX.isTrusted else { return }
         guard !readInFlight else { readPending = true; return }
@@ -60,8 +61,13 @@ final class ComposerOutline: NSObject {
                         if read != nil { Log.info("composer-outline dropped-read reason=codex-left-during-read") } // Shows the drop in real use; bounded by app switches that land during a read.
                         self.hide(reason: "codex-left-during-read")
                     } else {
+                        let previousInput = self.trackedInput
                         self.trackedInput = read?.input
                         if let read, self.isOnScreen(read.composerBounds) {
+                            if self.trackedKeyboardOwnerPID != read.keyboardOwnerPID || previousInput.map({ CFEqual($0, read.input) }) != true {
+                                Log.info("composer-outline target keyboard-owner=\(read.keyboardOwnerPID) codex-pid=\(pid) input-hash=\(CFHash(read.input)) frame=\(read.composerBounds)") // Only ownership or input changes are logged; no draft text is read.
+                            }
+                            self.trackedKeyboardOwnerPID = read.keyboardOwnerPID
                             self.show(around: read.composerBounds)
                         } else {
                             self.hide(reason: read == nil ? "no-focused-composer" : "window-off-screen")
@@ -110,6 +116,7 @@ final class ComposerOutline: NSObject {
     }
 
     private func hide(reason: String) {
+        trackedKeyboardOwnerPID = nil
         guard let panel else { return }
         self.panel = nil
         composerBounds = nil
@@ -162,8 +169,19 @@ final class ComposerOutline: NSObject {
 
     // MARK: - Accessibility read
 
-    /// The composer that has the keyboard and its visible box. Call on `AX.queue`. — Claude Opus 5.5
-    private static func focusedComposer(pid: pid_t, trackedInput: AXUIElement?) -> (input: AXUIElement, composerBounds: CGRect)? {
+    /// The keyboard may stay in Agent Flow's typing panel while Codex remains the front app and normal paste returns to Codex's own input. Other apps never qualify. — GPT-6.1 Sol
+    static func hasOutlineKeyboardContext(codexPID: pid_t, frontmostPID: pid_t?, keyboardOwnerPID: pid_t?, agentFlowPIDs: Set<pid_t>) -> Bool {
+        guard frontmostPID == codexPID, let keyboardOwnerPID else { return false }
+        return keyboardOwnerPID == codexPID || agentFlowPIDs.contains(keyboardOwnerPID)
+    }
+
+    /// Codex's actual focused composer and its visible box, including its keyboard handoff to Agent Flow. Call on `AX.queue`. — Claude Opus 5.5; GPT-6.1 Sol
+    private static func focusedComposer(pid: pid_t, trackedInput: AXUIElement?) -> (input: AXUIElement, composerBounds: CGRect, keyboardOwnerPID: pid_t)? {
+        let keyboardOwnerPID = AX.keyboardOwnerPID()
+        let agentFlowPIDs = Set(NSRunningApplication.runningApplications(withBundleIdentifier: AppInfo.agentFlowBundleID).map(\.processIdentifier))
+        guard hasOutlineKeyboardContext(codexPID: pid, frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                                        keyboardOwnerPID: keyboardOwnerPID, agentFlowPIDs: agentFlowPIDs),
+              let keyboardOwnerPID else { return nil }
         let focused: AXUIElement? = AX.attribute(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute)
         let input: AXUIElement?
         if let trackedInput, let focused, CFEqual(trackedInput, focused) {
@@ -172,10 +190,10 @@ final class ComposerOutline: NSObject {
             input = AX.focusedWindow(pid: pid).flatMap { CodexComposerFocus.focusedInput(in: $0, previousComposer: trackedInput) } // Only a chat composer inside a Conversation qualifies; other text fields and question-card answer boxes do not.
         }
         guard let input,
-              CodexComposerFocus.hasFocus(input, pid: pid), // Codex is frontmost, owns the keyboard, and this composer has focus: the same test the speed actions use.
+              CodexComposerFocus.hasInternalFocus(input, pid: pid), // Display only: Agent Flow Primary captures no recipient and returns the keyboard to this real Codex input. Never guess the last pane or loosen the action handlers' `hasFocus` check (Ethan, Codex chat 01a250e2-0e71-7581-9664-340fb0c2b7e3).
               let inputBounds = CodexWindowTracker.axFrame(input) else { return nil }
         let box = AX.parent(input).flatMap(CodexWindowTracker.axFrame) // Measured 2026-12-07 on Codex 26.1201.41126: the text area's parent is the visible composer box, with its model and send row, in both the main and side panes.
-        return (input, box.flatMap { $0.contains(inputBounds) ? $0 : nil } ?? inputBounds) // If Codex restructures the composer, outline the focused text area itself rather than an unrelated container.
+        return (input, box.flatMap { $0.contains(inputBounds) ? $0 : nil } ?? inputBounds, keyboardOwnerPID) // If Codex restructures the composer, outline the focused text area itself rather than an unrelated container.
     }
 }
 

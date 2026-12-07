@@ -15,8 +15,14 @@ public enum CodexComposerFocus {
     /// input itself retains AXFocused. Never accept a different focused input.
     public static func hasFocus(_ composer: AXUIElement, pid: pid_t) -> Bool {
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-              CodexAX.keyboardOwnerPID() == pid,
-              let focused: AXUIElement = CodexAX.attribute(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute)
+              CodexAX.keyboardOwnerPID() == pid
+        else { return false }
+        return hasInternalFocus(composer, pid: pid)
+    }
+
+    /// Codex's own focused input, even while a non-activating companion panel holds the keyboard. Actions must keep using `hasFocus`; this read alone does not authorize typing. — GPT-6.1 Sol
+    public static func hasInternalFocus(_ composer: AXUIElement, pid: pid_t) -> Bool {
+        guard let focused: AXUIElement = CodexAX.attribute(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute)
         else { return false }
         if CFEqual(focused, composer) { return true }
         return [kAXGroupRole as String, kAXWindowRole as String, "AXWebArea"].contains(CodexAX.role(focused))
