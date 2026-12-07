@@ -1,5 +1,9 @@
 # Learnings
 
+## 1.6.2: fit the outline to the composer boundary
+
+The first outline deliberately left three points between its inner stroke edge and the native composer box. A native capture on the primary Mac measured four points to the painted edge: the known ComposerLayoutBody's AX box included one more point on each side. Remove the deliberate spacing and fit that measured component's painted box, matching its stable CSS-module base name; leave unknown containers and bare text-area fallbacks unshrunk. Keep the full line outside that painted boundary and adjust the parallel corner radius by the same offset. Preserve independent glow padding, saved style and focus ownership. Geometry checks cover every thickness, the measured box and fallback boundaries. Actual captures and display-scale limits belong to the private outline-fit repair report.
+
 ## 1.6.1: preserve highlight admission and fresh pane lookup
 
 The Python helper captured its Flow epoch after initial AX sampling/retests, then re-found the measured Conversation after the 300 ms active / 3 s idle allowance. Keep those boundaries in the Swift port: do not capture a stop baseline at mouse-up or require an earlier Conversation wrapper to survive the wait. A fresh lookup must still prove the same native window, pane and measured frame. Keep post-admission stop cancellation across the asynchronous AX queue, verification and one late recovery.

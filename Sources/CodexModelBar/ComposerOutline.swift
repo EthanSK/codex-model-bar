@@ -192,8 +192,19 @@ final class ComposerOutline: NSObject {
         guard let input,
               CodexComposerFocus.hasInternalFocus(input, pid: pid), // Display only: Agent Flow Primary captures no recipient and returns the keyboard to this real Codex input. Never guess the last pane or loosen the action handlers' `hasFocus` check (Ethan, Codex chat 01a250e2-0e71-7581-9664-340fb0c2b7e3).
               let inputBounds = CodexWindowTracker.axFrame(input) else { return nil }
-        let box = AX.parent(input).flatMap(CodexWindowTracker.axFrame) // Measured 2026-12-07 on Codex 26.1201.41126: the text area's parent is the visible composer box, with its model and send row, in both the main and side panes.
-        return (input, box.flatMap { $0.contains(inputBounds) ? $0 : nil } ?? inputBounds, keyboardOwnerPID) // If Codex restructures the composer, outline the focused text area itself rather than an unrelated container.
+        let parent = AX.parent(input)
+        let box = parent.flatMap(CodexWindowTracker.axFrame)
+        let classes: [String] = parent.flatMap { AX.attribute($0, "AXDOMClassList") } ?? []
+        return (input, visibleComposerBounds(inputBounds: inputBounds, parentBounds: box, parentClasses: classes), keyboardOwnerPID)
+    }
+
+    /// Fit the painted box, while retaining the existing text-area fallback if Codex restructures it. — GPT-6.1 Sol
+    static func visibleComposerBounds(inputBounds: CGRect, parentBounds: CGRect?, parentClasses: [String]) -> CGRect {
+        guard let parentBounds, parentBounds.contains(inputBounds) else { return inputBounds }
+        // Ethan's "slight gap": native edge pixels on Codex 26.1201.41126 put this layout body's paint one point inside its AX frame. Apply that fit only to the measured component, matching the CSS-module base name rather than its changing hash; never shrink a bare text area or an unknown replacement container. The outline path and radius then follow this painted box. — GPT-6.1 Sol
+        guard parentClasses.contains(where: { $0.hasPrefix("ComposerLayoutBody-") }) else { return parentBounds }
+        let paintedBounds = parentBounds.insetBy(dx: 1, dy: 1)
+        return paintedBounds.contains(inputBounds) ? paintedBounds : parentBounds
     }
 }
 

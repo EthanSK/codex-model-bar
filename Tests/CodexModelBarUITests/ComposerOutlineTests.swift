@@ -48,6 +48,19 @@ final class ComposerOutlineTests: XCTestCase {
         XCTAssertFalse(panel.isOpaque)
     }
 
+    func testPaintedBoxFitKeepsUnknownContainersAndTextAreaFallbackUnchanged() {
+        let input = CGRect(x: 1360, y: 1200, width: 713, height: 45)
+        let box = CGRect(x: 1347, y: 1184, width: 739, height: 109) // Native before capture, Codex 26.1201.41126.
+        let classes = ["ComposerLayoutBody-uBBf1A", "ClippedBody-DZpZgs"]
+        XCTAssertEqual(ComposerOutline.visibleComposerBounds(inputBounds: input, parentBounds: box, parentClasses: classes),
+                       CGRect(x: 1348, y: 1185, width: 737, height: 107))
+        XCTAssertEqual(ComposerOutline.visibleComposerBounds(inputBounds: input, parentBounds: box, parentClasses: ["ComposerLayoutBody-newHash"]), box.insetBy(dx: 1, dy: 1))
+        XCTAssertEqual(ComposerOutline.visibleComposerBounds(inputBounds: input, parentBounds: box, parentClasses: []), box)
+        XCTAssertEqual(ComposerOutline.visibleComposerBounds(inputBounds: input, parentBounds: nil, parentClasses: classes), input)
+        XCTAssertEqual(ComposerOutline.visibleComposerBounds(inputBounds: input, parentBounds: input, parentClasses: classes), input)
+        XCTAssertEqual(ComposerOutline.visibleComposerBounds(inputBounds: input, parentBounds: .zero, parentClasses: classes), input)
+    }
+
     func testAgentFlowCanHoldTheKeyboardOnlyWhileCodexStaysFrontmost() {
         let codexPID: pid_t = 101
         let agentFlowPID: pid_t = 202
