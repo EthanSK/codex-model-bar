@@ -98,6 +98,51 @@ final class PaneClickFocusTests: XCTestCase {
         XCTAssertFalse(flow.permitsHighlight(capturedStopRevision: admitted))
     }
 
+    func testTypingReturnOffDuringInitialSamplingBecomesTheAdmissionBaseline() {
+        var flow = PaneClickFocus.FlowActivity()
+        flow.receive(.typingStarted)
+        flow.receive(.typingStopped) // A microphone transition can turn keyboard return off without ending composition.
+        XCTAssertTrue(flow.permitsHighlight(capturedStopRevision: nil))
+        let admitted = flow.stopRevision // The old helper captures its epoch only after the initial AX samples/retests.
+        XCTAssertTrue(flow.permitsHighlight(capturedStopRevision: admitted))
+        flow.receive(.typingStarted)
+        XCTAssertTrue(flow.permitsHighlight(capturedStopRevision: admitted))
+        flow.receive(.typingStopped)
+        XCTAssertFalse(flow.permitsHighlight(capturedStopRevision: admitted))
+    }
+
+    func testOtherPaneHighlightWhileTypingReturnIsOnStillTargetsThatPaneAfterAllowance() throws {
+        var flow = PaneClickFocus.FlowActivity()
+        flow.receive(.typingStarted)
+        let plan = try XCTUnwrap(PaneClickFocus.plan(click: body(side, pane: "side"), focus: editor(main, pane: "main"), point: CGPoint(x: 800, y: 300)))
+        XCTAssertEqual(plan.pane, "side")
+        XCTAssertEqual(PaneClickFocus.highlightDelay(clickCount: 2, dragPoints: 0, hasActiveFlow: flow.isActive), 0.3)
+        XCTAssertNil(editor(main, pane: "main").conversationIndex(matching: plan, window: 1))
+        var fresh = body(side, pane: "side") // A new ancestry may have a different leaf/wrapper; the measured pane and native window must still match.
+        fresh.nodes.insert(.init(role: "AXGroup"), at: 0)
+        XCTAssertEqual(fresh.conversationIndex(matching: plan, window: 1), 2)
+        XCTAssertTrue(flow.permitsHighlight(capturedStopRevision: flow.stopRevision))
+    }
+
+    func testFreshConversationRejectsAChangedWindowPaneOrMeasuredFrame() throws {
+        let plan = try XCTUnwrap(PaneClickFocus.plan(click: body(side, pane: "side"), focus: editor(main, pane: "main"), point: CGPoint(x: 800, y: 300)))
+        XCTAssertNil(body(side, pane: "side").conversationIndex(matching: plan, window: 2))
+        XCTAssertNil(body(side, pane: "main").conversationIndex(matching: plan, window: 1))
+        let moved = side.offsetBy(dx: 5, dy: 0)
+        XCTAssertNil(body(moved, pane: "side").conversationIndex(matching: plan, window: 1))
+    }
+
+    func testFreshPartialAncestryCanUseTheConversationAlreadyProvenByTheClick() throws {
+        let plan = try XCTUnwrap(PaneClickFocus.plan(click: body(side, pane: "side"), focus: editor(main, pane: "main"), point: CGPoint(x: 800, y: 300)))
+        var partial = body(side, pane: "side")
+        partial.nodes.removeLast() // The fresh AX walk can reach Conversation but lose its outer TabPanel marker.
+        XCTAssertNil(partial.pane)
+        XCTAssertEqual(partial.conversationIndex(matching: plan, window: 1), 1)
+        XCTAssertNil(partial.conversationIndex(matching: plan, window: 2))
+        partial.nodes[1].frame = main
+        XCTAssertNil(partial.conversationIndex(matching: plan, window: 1))
+    }
+
     func testStopDuringVerificationOrHoldCannotBeRevivedByLaterStart() {
         var flow = PaneClickFocus.FlowActivity()
         flow.receive(.typingStarted)

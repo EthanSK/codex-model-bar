@@ -39,7 +39,9 @@ public enum PaneClickFocus {
             recording = false; typing = false; epoch &+= 1; stopRevision &+= 1
         }
 
-        public func permitsHighlight(capturedStopRevision: UInt) -> Bool { capturedStopRevision == stopRevision }
+        public func permitsHighlight(capturedStopRevision: UInt?) -> Bool {
+            capturedStopRevision == nil || capturedStopRevision == stopRevision // No baseline exists until initial AX sampling finishes, exactly where the old helper captured its epoch.
+        }
     }
 
     public struct Node {
@@ -93,6 +95,12 @@ public enum PaneClickFocus {
             guard let leaf = nodes.first else { return false }
             return ["AXGroup", "AXWindow", "AXWebArea", "AXScrollArea"].contains(leaf.role)
                 && leaf.frame == windowFrame && !nodes.contains { $0.isConversation || controlRoles.contains($0.role) }
+        }
+
+        /// Re-find the same measured pane after the capture allowance; Chromium may replace its wrapper while the user highlights. Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        public func conversationIndex(matching plan: Plan, window expectedWindow: UInt) -> Int? {
+            guard window == expectedWindow, pane == nil || pane == plan.pane else { return nil } // A partial fresh ancestry may omit the outer marker; the click already proved this exact Conversation/frame. Contradictory markers still reject. Found and fixed by GPT-6.1 Sol.
+            return nodes.firstIndex { $0.isConversation && $0.frame == plan.frame }
         }
     }
 

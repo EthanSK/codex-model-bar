@@ -30,7 +30,7 @@ final class PaneClickFocusController {
         let point: CGPoint
         let clickCount: Int
         let dragPoints: CGFloat
-        let flowStopRevision: UInt
+        let flowStopRevision: UInt? // The old helper admits Flow state after its initial AX samples, not at mouse-up. Found and fixed by GPT-6.1 Sol.
         var highlight: Bool { PaneClickFocus.isHighlight(clickCount: clickCount, dragPoints: dragPoints) }
     }
     private struct Target {
@@ -46,6 +46,7 @@ final class PaneClickFocusController {
     private var workspaceObservers: [NSObjectProtocol] = []
     private var flowObservers: [NSObjectProtocol] = []
     private var revision: UInt = 0
+    private var lastCancelledHighlight: UInt?
     private var mouseDown: CGPoint?
     private var flow = PaneClickFocus.FlowActivity()
     private var flowEpoch: UInt { flow.epoch }
@@ -110,15 +111,25 @@ final class PaneClickFocusController {
         revision &+= 1
         guard let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == AppInfo.codexBundleID else { return }
         let request = Request(revision: revision, keys: Self.keyCount, pid: app.processIdentifier, point: point,
-                              clickCount: event.clickCount, dragPoints: hypot(point.x - down.x, point.y - down.y), flowStopRevision: flow.stopRevision)
+                              clickCount: event.clickCount, dragPoints: hypot(point.x - down.x, point.y - down.y), flowStopRevision: nil)
         Log.info("pane-focus phase=click request=\(request.revision) highlight=\(request.highlight)")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) { [weak self] in self?.readClick(request, attempt: 0) } // Existing renderer settle, not a new delay.
     }
 
     private func isCurrent(_ request: Request) -> Bool {
-        let check = { self.revision == request.revision && Self.keyCount == request.keys
-            && (!request.highlight || self.flow.permitsHighlight(capturedStopRevision: request.flowStopRevision))
-            && NSWorkspace.shared.frontmostApplication?.processIdentifier == request.pid }
+        let check = {
+            let reason: String?
+            if self.revision != request.revision { reason = "newer-click-or-app-event" }
+            else if Self.keyCount != request.keys { reason = "newer-key" }
+            else if request.highlight && !self.flow.permitsHighlight(capturedStopRevision: request.flowStopRevision) { reason = "flow-state-changed-after-admission" }
+            else if NSWorkspace.shared.frontmostApplication?.processIdentifier != request.pid { reason = "foreground-changed" }
+            else { reason = nil }
+            if let reason, request.highlight, self.lastCancelledHighlight != request.revision {
+                self.lastCancelledHighlight = request.revision
+                Log.info("pane-focus phase=cancelled request=\(request.revision) reason=\(reason)")
+            }
+            return reason == nil
+        }
         return Thread.isMainThread ? check() : DispatchQueue.main.sync(execute: check)
     }
 
@@ -136,69 +147,80 @@ final class PaneClickFocusController {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in self?.readClick(request, attempt: attempt + 1) }
                 return
             }
-            guard let clicked, let focused = self.focused(app), let focus = self.path(focused, pid: request.pid),
-                  self.isFocused(focused, app: app), CFEqual(clicked.window, focus.window),
-                  let plan = PaneClickFocus.plan(click: clicked.proof, focus: focus.proof, point: request.point),
-                  let regionIndex = (plan.usesFocusedConversation ? focus : clicked).proof.nodes.firstIndex(where: \.isConversation)
-            else { return }
-            let conversation = (plan.usesFocusedConversation ? focus : clicked).elements[regionIndex]
+            guard let clicked, let focused = self.focused(app), let focus = self.path(focused, pid: request.pid) else {
+                self.traceSkip("initial-ax-read-unavailable", request: request); return
+            }
+            guard self.isFocused(focused, app: app), CFEqual(clicked.window, focus.window) else {
+                self.traceSkip("initial-focus-or-window-changed", request: request); return
+            }
+            guard let plan = PaneClickFocus.plan(click: clicked.proof, focus: focus.proof, point: request.point) else {
+                self.traceSkip("unproven-chat-hit click-pane=\(clicked.proof.pane ?? "unknown") focus-pane=\(focus.proof.pane ?? "unknown")", request: request); return
+            }
+            // Match the old helper's admission boundary after AX sampling. A mode Off before this point is baseline state, not cancellation of an already-admitted highlight. Found and fixed by GPT-6.1 Sol.
+            let baseline = DispatchQueue.main.sync { (epoch: self.flowEpoch, stop: self.flow.stopRevision, active: self.hasActiveFlow) }
+            let admitted = Request(revision: request.revision, keys: request.keys, pid: request.pid, point: request.point,
+                                   clickCount: request.clickCount, dragPoints: request.dragPoints, flowStopRevision: baseline.stop)
+            let delay = PaneClickFocus.highlightDelay(clickCount: request.clickCount, dragPoints: request.dragPoints, hasActiveFlow: baseline.active)
+            let until = ProcessInfo.processInfo.systemUptime + delay
+            Log.info("pane-focus phase=planned request=\(request.revision) from=\(focus.proof.pane ?? "unknown") pane=\(plan.pane) highlight=\(request.highlight) delay-ms=\(Int(delay * 1000))")
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.isCurrent(request) else { return }
-                let active = self.hasActiveFlow
-                let delay = PaneClickFocus.highlightDelay(clickCount: request.clickCount, dragPoints: request.dragPoints, hasActiveFlow: active)
-                self.waitForHighlight(request, conversation: conversation, frame: plan.frame, window: focus.window,
-                                      pane: plan.pane, epoch: self.flowEpoch, idle: !active,
-                                      until: ProcessInfo.processInfo.systemUptime + delay)
+                guard let self, self.isCurrent(admitted) else { return }
+                self.waitForHighlight(admitted, plan: plan, window: focus.window, epoch: baseline.epoch,
+                                      idle: !baseline.active, until: until)
             }
         }
     }
 
-    private func waitForHighlight(_ request: Request, conversation: AXUIElement, frame: CGRect, window: AXUIElement,
-                                  pane: String, epoch: UInt, idle: Bool, until: TimeInterval) {
+    private func waitForHighlight(_ request: Request, plan: PaneClickFocus.Plan, window: AXUIElement,
+                                  epoch: UInt, idle: Bool, until: TimeInterval) {
         guard isCurrent(request) else { return }
         if request.highlight, flowEpoch != epoch {
-            guard idle, hasActiveFlow else { return } // A stop must not redirect Agent Flow's auto-send Return into a different input.
+            guard idle, hasActiveFlow else {
+                traceSkip("flow-epoch-changed-during-active-wait", request: request); return // A stop must not redirect Agent Flow's auto-send Return into a different input.
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                 guard let self, self.hasActiveFlow, self.isCurrent(request) else { return }
                 // Recording plus typing emits two starts; like the old helper, accept both while the same session remains active.
-                self.beginFocus(request, conversation: conversation, frame: frame, window: window, pane: pane, epoch: self.flowEpoch)
+                self.beginFocus(request, plan: plan, window: window, epoch: self.flowEpoch)
             }
             return
         }
         let remaining = until - ProcessInfo.processInfo.systemUptime
         if remaining > 0 {
             DispatchQueue.main.asyncAfter(deadline: .now() + min(0.025, remaining)) { [weak self] in
-                self?.waitForHighlight(request, conversation: conversation, frame: frame, window: window,
-                                       pane: pane, epoch: epoch, idle: idle, until: until)
+                self?.waitForHighlight(request, plan: plan, window: window, epoch: epoch, idle: idle, until: until)
             }
         } else {
-            beginFocus(request, conversation: conversation, frame: frame, window: window, pane: pane, epoch: epoch)
+            beginFocus(request, plan: plan, window: window, epoch: epoch)
         }
     }
 
-    private func beginFocus(_ request: Request, conversation: AXUIElement, frame: CGRect, window: AXUIElement, pane: String, epoch: UInt) {
-        guard isCurrent(request), !request.highlight || epoch == flowEpoch else { return }
+    private func beginFocus(_ request: Request, plan: PaneClickFocus.Plan, window: AXUIElement, epoch: UInt) {
+        guard isCurrent(request) else { return }
+        guard !request.highlight || epoch == flowEpoch else {
+            traceSkip("flow-epoch-changed-before-focus", request: request); return
+        }
         AX.enqueueAction { [weak self] in
             guard let self, self.isCurrent(request) else { return }
             let app = self.application(request.pid)
-            guard let initial = self.focused(app), self.sameWindow(initial, window), self.sameWindow(conversation, window),
-                  self.isConversation(conversation), self.frame(conversation) == frame else { return }
+            guard let initial = self.focused(app), self.sameWindow(initial, window) else {
+                self.traceSkip("focus-or-window-unavailable-after-wait", request: request); return
+            }
             let role = AX.role(initial)
             if ["AXTextArea", "AXTextField", "AXComboBox"].contains(role) {
-                guard self.isComposer(initial), self.selectionLength(initial) == 0 else { return }
+                guard self.isComposer(initial), self.selectionLength(initial) == 0 else {
+                    self.traceSkip("other-editor-or-draft-selection", request: request); return
+                }
             }
-            // Re-hit-test the captured point if focus remained in the other pane. A moved/rebuilt Conversation must not borrow its input.
-            if !self.contains(initial, in: conversation) {
-                var hit: AXUIElement?
-                let system = AXUIElementCreateSystemWide()
-                AXUIElementSetMessagingTimeout(system, 0.06)
-                guard AXUIElementCopyElementAtPosition(system, Float(request.point.x), Float(request.point.y), &hit) == .success,
-                      let hit, let path = self.path(hit, pid: request.pid), CFEqual(path.window, window),
-                      path.elements.contains(where: { CFEqual($0, conversation) }) else { return }
+            // The Python writer re-found the measured Conversation after waiting. Keeping its earlier AX object could drop a highlight if Codex rebuilt that wrapper. Same window/pane/frame proof still applies. Found and fixed by GPT-6.1 Sol.
+            guard let conversation = self.freshConversation(initial: initial, request: request, plan: plan, window: window) else {
+                self.traceSkip("measured-conversation-unavailable-after-wait", request: request); return
             }
-            guard let input = self.findInput(conversation, frame: frame), self.sameWindow(input, window),
-                  self.isCurrent(request), self.isFocused(initial, app: app), self.sameWindow(conversation, window) else { return }
-            let target = Target(input: input, conversation: conversation, frame: frame, window: window, pid: request.pid, pane: pane)
+            guard let input = self.findInput(conversation, frame: plan.frame), self.sameWindow(input, window),
+                  self.isCurrent(request), self.isFocused(initial, app: app), self.sameWindow(conversation, window) else {
+                self.traceSkip("pane-input-or-focus-changed-during-lookup", request: request); return
+            }
+            let target = Target(input: input, conversation: conversation, frame: plan.frame, window: window, pid: request.pid, pane: plan.pane)
             if CFEqual(initial, input) {
                 guard self.selectionLength(input) == 0, self.setFocused(conversation) else { return }
                 // Chromium ignores AXFocused=false. Renew through this exact Conversation, as the existing helper does.
@@ -209,12 +231,31 @@ final class PaneClickFocusController {
         }
     }
 
+    private func freshConversation(initial: AXUIElement, request: Request, plan: PaneClickFocus.Plan, window: AXUIElement) -> AXUIElement? {
+        func matching(_ candidate: AXUIElement) -> AXUIElement? {
+            guard let path = self.path(candidate, pid: request.pid), CFEqual(path.window, window),
+                  let index = path.proof.conversationIndex(matching: plan, window: CFHash(window)) else { return nil }
+            return path.elements[index]
+        }
+        if let region = matching(initial) { return region }
+        guard isCurrent(request) else { return nil }
+        var hit: AXUIElement?
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.06)
+        guard AXUIElementCopyElementAtPosition(system, Float(request.point.x), Float(request.point.y), &hit) == .success, let hit else { return nil }
+        return matching(hit)
+    }
+
+    private func traceSkip(_ reason: String, request: Request) {
+        if request.highlight { Log.info("pane-focus phase=skipped request=\(request.revision) reason=\(reason)") }
+    }
+
     private func focusInput(_ target: Target, request: Request, previous: AXUIElement? = nil) {
         guard isCurrent(request), sameWindow(target.input, target.window), setFocused(target.input) else { return }
         verify(target.input, target: target, request: request, allowedOther: previous ?? target.conversation) { [weak self] in
             guard let self else { return }
             self.placeCaret(target, request: request)
-            Log.info("pane-focus phase=focused pane=\(target.pane) input=\(CFHash(target.input)) verified=true")
+            Log.info("pane-focus phase=focused request=\(request.revision) pane=\(target.pane) input=\(CFHash(target.input)) verified=true")
             self.laterRead(request, delay: 0.6) { [weak self] in self?.checkHeld(target, request: request) }
         }
     }
@@ -225,7 +266,7 @@ final class PaneClickFocusController {
         guard isCurrent(request), sameWindow(target.input, target.window), let actual = focused(application(target.pid)) else { return }
         if CFEqual(actual, element) { success(); return }
         guard CFEqual(actual, allowedOther), ProcessInfo.processInfo.systemUptime < until else {
-            Log.info("pane-focus phase=verify pane=\(target.pane) verified=false")
+            Log.info("pane-focus phase=verify request=\(request.revision) pane=\(target.pane) verified=false")
             return
         }
         laterRead(request, delay: 0.025) { [weak self] in
@@ -236,7 +277,7 @@ final class PaneClickFocusController {
     private func checkHeld(_ target: Target, request: Request) {
         guard isCurrent(request), let actual = focused(application(target.pid)) else { return }
         if CFEqual(actual, target.input) {
-            Log.info("pane-focus phase=held pane=\(target.pane) verified=true")
+            Log.info("pane-focus phase=held request=\(request.revision) pane=\(target.pane) verified=true")
             return
         }
         // One recovery only for the observed failure where this same Conversation takes focus back; never a loop or another editor.
@@ -246,7 +287,7 @@ final class PaneClickFocusController {
               isFocused(target.conversation, app: application(target.pid)), setFocused(input) else { return }
         verify(input, target: target, request: request, allowedOther: target.conversation) { [weak self] in
             self?.placeCaret(target, request: request)
-            Log.info("pane-focus phase=recovered-once pane=\(target.pane) verified=true")
+            Log.info("pane-focus phase=recovered-once request=\(request.revision) pane=\(target.pane) verified=true")
         }
     }
 
@@ -317,6 +358,7 @@ final class PaneClickFocusController {
              "com.ethansk.voiceink.recordingStoppedPreservingPlayback": flow.receive(.recordingStopped)
         default: return
         }
+        Log.info("pane-focus phase=flow-state recording=\(flow.recording) typing-return=\(flow.typing) epoch=\(flow.epoch) stop=\(flow.stopRevision)")
     }
 
     private var hasActiveFlow: Bool {

@@ -1,5 +1,11 @@
 # Learnings
 
+## 1.6.1: preserve highlight admission and fresh pane lookup
+
+The Python helper captured its Flow epoch after initial AX sampling/retests, then re-found the measured Conversation after the 300 ms active / 3 s idle allowance. Keep those boundaries in the Swift port: do not capture a stop baseline at mouse-up or require an earlier Conversation wrapper to survive the wait. A fresh lookup must still prove the same native window, pane and measured frame. Keep post-admission stop cancellation across the asynchronous AX queue, verification and one late recovery.
+
+Agent Flow's typing-return Off means it cannot currently return the keyboard; it is not necessarily a finished session. A microphone transition can emit Off while composition continues. Ordinary external blur only seals the current typing run and does not itself emit Off. Highlighting another pane must still focus that pane's input while typing return is On; do not restore the former selection-preservation veto. Tests cover these contracts, while the exact cause of the user's build 72 failed highlight was not established by its limited logs. Request-correlated metadata distinguishes skips from confirmed focus without recording text. Task: 01a250e2-0e71-7581-9664-340fb0c2b7e3. — GPT-6.1 Sol
+
 ## 1.4.0: curated defaults and provider setup
 
 The tracked model-defaults.json supplies first-use visibility and order; explicit saved choices win. Only the maintainer's opt-in local source binding exports later checkbox changes. It contains public IDs, never chat settings or accounts. New bridge packages include Gemini by default. Existing packages receive only model data after exact marker/plist ownership checks; explicit provider/full lists stay authoritative. Fake-provider tests prove missing-CLI help and later-install recovery without restarting the bridge. Permission and login errors are not evidence of a missing CLI.
