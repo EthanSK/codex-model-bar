@@ -51,6 +51,8 @@ final class BarView: NSVisualEffectView {
     var availableWidth: CGFloat? { didSet { if availableWidth != oldValue { needsLayout = true } } } // Ethan rejected an unconditional vertical rail: keep the horizontal layout beside Flow and wrap only for insufficient side space (task 01a0d315-7d5e-7be0-bc08-80626ca0729b).
     var obstructingWindows: [CGRect] = [] // Reuse the tracker's geometry for floating notices; never read either app again just to place one.
 
+    /// Opens the normal settings window without starting a Codex input action. — GPT-6.1 Sol
+    var onOpenSettings: (() -> Void)?
     /// Called when a model button is clicked.
     var onSelect: ((CodexModel) -> Void)?
     /// Called when a reasoning tick is chosen.
@@ -64,6 +66,7 @@ final class BarView: NSVisualEffectView {
     /// Supplies the right-click menu.
     var menuProvider: (() -> NSMenu)?
 
+    private let settingsButton = NSButton()
     private let modelSpacing: CGFloat = 4
     private let sectionSpacing: CGFloat = 8
     private let sliderWidth: CGFloat = 122
@@ -101,6 +104,16 @@ final class BarView: NSVisualEffectView {
         wantsLayer = true
         layer?.cornerRadius = 9
         layer?.masksToBounds = true
+
+        settingsButton.target = self
+        settingsButton.action = #selector(settingsClicked)
+        settingsButton.isBordered = false
+        settingsButton.imagePosition = .imageOnly
+        settingsButton.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "Settings")
+        settingsButton.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 14, weight: .light)
+        settingsButton.toolTip = "Settings"
+        settingsButton.setAccessibilityLabel("Settings")
+        addSubview(settingsButton)
 
         separator.boxType = .separator
         addSubview(separator)
@@ -171,7 +184,7 @@ final class BarView: NSVisualEffectView {
 
     /// Model selection, reasoning previews and status messages never change the natural width.
     var preferredWidth: CGFloat {
-        return modelWidths.reduce(0, +) + CGFloat(max(models.count - 1, 0)) * modelSpacing
+        return 28 + modelWidths.reduce(0, +) + CGFloat(max(models.count - 1, 0)) * modelSpacing
             + sectionSpacing + naturalReasoningWidth + speedWidth + 16
     }
 
@@ -193,7 +206,7 @@ final class BarView: NSVisualEffectView {
 
     private struct ControlLayout {
         let size: CGSize
-        let frames: [CGRect] // Models in display order, followed by the reasoning group and the single speed button.
+        let frames: [CGRect] // Settings, models in display order, then reasoning and speed. — GPT-6.1 Sol
         let separators: [CGRect?]
     }
 
@@ -204,7 +217,7 @@ final class BarView: NSVisualEffectView {
         let reasoningSize = reasoningFits
             ? CGSize(width: reasoningLabelWidth + sectionSpacing + sliderWidth, height: 26)
             : CGSize(width: max(reasoningLabelWidth, sliderWidth), height: 44)
-        let sizes = modelWidths.map { CGSize(width: $0, height: 22) }
+        let sizes = [CGSize(width: 24, height: 24)] + modelWidths.map { CGSize(width: $0, height: 22) }
             + [reasoningSize, CGSize(width: 24, height: 22)]
         var rows: [[Int]] = [[]]
         var rowHeights: [CGFloat] = [0]
@@ -212,7 +225,7 @@ final class BarView: NSVisualEffectView {
         var separators: [CGRect?] = []
         var x: CGFloat = 8
         for (index, size) in sizes.enumerated() {
-            let isSection = index >= models.count
+            let isSection = index >= models.count + 1
             var gap: CGFloat = x == 8 ? 0 : (isSection ? sectionSpacing * 2 + 1 : modelSpacing)
             if x + gap + size.width > width - 8 && x > 8 {
                 rows.append([])
@@ -241,12 +254,13 @@ final class BarView: NSVisualEffectView {
     override func layout() {
         super.layout()
         let layout = controlLayout(width: bounds.width)
-        for (index, model) in models.enumerated() { buttons[model.id]?.frame = layout.frames[index] }
-        for (view, index) in [(separator, models.count), (speedSeparator, models.count + 1)] {
+        settingsButton.frame = layout.frames[0]
+        for (index, model) in models.enumerated() { buttons[model.id]?.frame = layout.frames[index + 1] }
+        for (view, index) in [(separator, models.count + 1), (speedSeparator, models.count + 2)] {
             view.isHidden = layout.separators[index] == nil
             if let frame = layout.separators[index] { view.frame = frame }
         }
-        let reasoningFrame = layout.frames[models.count]
+        let reasoningFrame = layout.frames[models.count + 1]
         let stackedReasoning = reasoningFrame.height > 26
         reasoningLabel.alignment = .left
         reasoningLabel.frame = CGRect(x: reasoningFrame.minX,
@@ -254,7 +268,7 @@ final class BarView: NSVisualEffectView {
                                       width: reasoningLabelWidth, height: 16)
         reasoningSlider.frame = CGRect(x: stackedReasoning ? reasoningFrame.minX : reasoningLabel.frame.maxX + sectionSpacing,
                                        y: reasoningFrame.minY, width: sliderWidth, height: stackedReasoning ? 24 : 26)
-        let speedsFrame = layout.frames[models.count + 1]
+        let speedsFrame = layout.frames[models.count + 2]
         speedButton.frame = speedsFrame
         placeStatus()
     }
@@ -295,6 +309,8 @@ final class BarView: NSVisualEffectView {
         statusPanel.parent?.removeChildWindow(statusPanel)
         statusPanel.close()
     }
+
+    @objc private func settingsClicked() { onOpenSettings?() }
 
     // MARK: - Content
 
@@ -378,6 +394,7 @@ final class BarView: NSVisualEffectView {
             button.visualState = id == busyModelID ? .busy : (id == currentModelID ? .current : .normal)
             button.isEnabled = busyModelID == nil && !busyReasoning && !busySpeed
         }
+        settingsButton.isEnabled = busyModelID == nil && !busyReasoning && !busySpeed
         speedButton.isEnabled = busyModelID == nil && !busyReasoning && !busySpeed
         speedButton.image = Self.speedImage(for: currentSpeed ?? .standard, filled: currentSpeed != nil)
         speedButton.contentTintColor = currentSpeed == .fast || currentSpeed == .ultrafast ? .controlAccentColor : .labelColor

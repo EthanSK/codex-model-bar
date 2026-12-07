@@ -51,6 +51,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         guard let self else { reply(VoiceSetupReceipt(request, reason: "bar-unavailable")); return }
         self.setupVoice(request, reply: reply)
     }
+    private var settingsWindow: ModelBarSettingsWindowController?
+    private var settingsDefaultsObserver: NSObjectProtocol?
     private var updater: AppUpdater?
     private var hasClaudeSetupInProgress = false
     private var deferredClaudeSetupResult: AppSetup.ClaudeSetupResult?
@@ -119,6 +121,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         voiceSpeedCommand.start()
         voiceSetupCommand.start()
 
+        configureSettingsMenu()
         registerLoginItemOnFirstLaunch()
         updateTrustStatus(prompt: true)
         // macOS gives no notification when Accessibility is granted, so poll gently.
@@ -189,6 +192,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     /// Builds the bar for a newly seen window, already showing the current model list.
     private func makeBar(for windowID: CGWindowID) -> WindowBar {
         let bar = WindowBar()
+        bar.view.onOpenSettings = { [weak self] in self?.showSettings() }
         bar.view.onSelect = { [weak self] model in self?.switchTo(model, from: windowID) }
         bar.view.onSelectEffort = { [weak self] effort in self?.changeEffort(to: effort, from: windowID) }
         bar.view.onCycleSpeed = { [weak self] in self?.changeSpeed(.cycle, from: windowID) }
@@ -251,6 +255,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         // Hidden catalogue entries can still be selected in an existing task.
         // Keep them available to the reader and slider, while hiding their buttons.
         allModels = models
+        refreshSettings()
         let hidden = Preferences.hiddenModelIDs
         Log.info("catalog-apply known=[\(models.map(\.id).joined(separator: ","))] visible=[\(models.filter { !$0.hidden && !hidden.contains($0.id) }.map(\.id).joined(separator: ","))]")
         barViews.forEach {
@@ -540,6 +545,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         menu.addItem(identity)
         menu.addItem(.separator())
 
+        let settings = NSMenuItem(title: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
+        settings.target = self
+        menu.addItem(settings)
+        menu.addItem(.separator())
+
         // Models submenu: tick to show a model in the bar, untick to hide it.
         let modelsItem = NSMenuItem(title: "Models", action: nil, keyEquivalent: "")
         let modelsMenu = NSMenu()
@@ -612,10 +622,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
 
     @objc private func toggleModel(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String else { return }
+        setModel(id, isShown: Preferences.hiddenModelIDs.contains(id))
+    }
+
+    private func setModel(_ id: String, isShown: Bool) {
+        guard allModels.contains(where: { $0.id == id && !$0.hidden }) else { return }
         var hidden = Preferences.hiddenModelIDs
-        if hidden.contains(id) { hidden.remove(id) } else { hidden.insert(id) }
+        if isShown { hidden.remove(id) } else { hidden.insert(id) }
         Preferences.hiddenModelIDs = hidden
         Preferences.publishModelDefaults(models: allModels)
+        refreshSettings()
         barViews.forEach { $0.setModels(visibleModels) }
         layout(for: tracker.snapshot)
     }
@@ -656,10 +672,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     private func runClaudeSetup(install: Bool, automatic: Bool = false) {
         guard !hasClaudeSetupInProgress else { return }
         hasClaudeSetupInProgress = true
+        refreshSettings()
         let requestedAt = ProcessInfo.processInfo.systemUptime
         AppSetup.setupClaude(install: install, automatic: automatic) { [weak self] result in
             guard let self else { return }
             self.hasClaudeSetupInProgress = false
+            self.refreshSettings()
             if automatic {
                 if result == .installed || result == .updatedModels {
                     self.refreshModels(forceAppServer: true)
@@ -684,6 +702,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
         case #selector(showToolbar(_:)): return visibleToolbarPanel(for: item) != nil
+        case #selector(showSettings): return !switcher.isBusy && !reasoningSwitcher.isBusy && !speedSwitcher.isBusy
         case #selector(setupClaude): return !hasClaudeSetupInProgress
         case #selector(checkForUpdates): return updater?.canCheck ?? false
         case #selector(toggleUpdateDownloads): return updater?.automaticChecks == true
@@ -693,13 +712,80 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     @objc private func toggleUpdateChecks() {
         guard let updater else { return }
         updater.automaticChecks.toggle()
+        refreshSettings()
     }
     @objc private func toggleUpdateDownloads() {
         guard let updater else { return }
         updater.automaticDownloads.toggle()
+        refreshSettings()
     }
 
     @objc private func quit() { NSApp.terminate(nil) }
+
+    // MARK: - Settings
+
+    /// Ethan's small left cog opens one normal window; it never enters a model, speed, focus or Send path. — GPT-6.1 Sol
+    @objc private func showSettings() {
+        guard !switcher.isBusy, !reasoningSwitcher.isBusy, !speedSwitcher.isBusy else { return }
+        MainActor.assumeIsolated {
+            if settingsWindow == nil {
+                let settings = ModelBarSettingsModel(read: { [weak self] in self?.settingsSnapshot() ?? .init() },
+                    perform: { [weak self] action in try self?.performSettingsAction(action) })
+                settingsWindow = ModelBarSettingsWindowController(settings: settings)
+                settingsDefaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification,
+                    object: nil, queue: .main) { [weak self] _ in self?.refreshSettings() }
+            }
+            settingsWindow?.open()
+        }
+    }
+
+    /// AppKit and catalogue callbacks already run on the main thread; retain their synchronous delivery. — GPT-6.1 Sol
+    private func refreshSettings() {
+        MainActor.assumeIsolated { settingsWindow?.settings.refresh() }
+    }
+
+    private func settingsSnapshot() -> ModelBarSettingsSnapshot {
+        ModelBarSettingsSnapshot(models: allModels, hiddenModelIDs: Preferences.hiddenModelIDs,
+            outline: composerOutline.style, checksAutomatically: updater?.automaticChecks ?? false,
+            downloadsAutomatically: updater?.automaticDownloads ?? false, canCheckForUpdates: updater?.canCheck ?? false,
+            hasUpdater: updater != nil, hasSetupInProgress: hasClaudeSetupInProgress,
+            opensAtLogin: SMAppService.mainApp.status == .enabled)
+    }
+
+    /// Both entry points change their existing owner, then read back the confirmed value. — GPT-6.1 Sol
+    @MainActor private func performSettingsAction(_ action: ModelBarSettingsAction) throws {
+        switch action {
+        case let .showModel(id, shown): setModel(id, isShown: shown)
+        case .refreshModels: refreshModels()
+        case .setupClaude: setupClaude()
+        case .setupGemini: setupGemini()
+        case let .showOutline(shown): composerOutline.change { $0.isShown = shown }
+        case let .outlineColor(color): composerOutline.change { $0.color = color }
+        case let .outlineThickness(thickness): composerOutline.change { $0.thickness = thickness }
+        case let .outlineGlow(glows): composerOutline.change { $0.glows = glows }
+        case .checkForUpdates: checkForUpdates()
+        case let .automaticChecks(enabled): updater?.automaticChecks = enabled
+        case let .automaticDownloads(enabled): updater?.automaticDownloads = enabled
+        case let .openAtLogin(enabled): try setLoginItem(enabled)
+        }
+    }
+
+    /// Native menu shortcuts remain inside Model Bar; Codex keeps its own menu and bindings. — GPT-6.1 Sol
+    private func configureSettingsMenu() {
+        let main = NSMenu()
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu(title: AppInfo.displayName)
+        let settings = NSMenuItem(title: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
+        settings.target = self
+        appMenu.addItem(settings)
+        appMenu.addItem(.separator())
+        let quitItem = NSMenuItem(title: "Quit \(AppInfo.displayName)", action: #selector(quit), keyEquivalent: "q")
+        quitItem.target = self
+        appMenu.addItem(quitItem)
+        appItem.submenu = appMenu
+        main.addItem(appItem)
+        NSApp.mainMenu = main
+    }
 
     // MARK: - Login item
 
@@ -716,15 +802,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     }
 
     @objc private func toggleLoginItem() {
-        do {
-            if SMAppService.mainApp.status == .enabled {
-                try SMAppService.mainApp.unregister()
-            } else {
-                try SMAppService.mainApp.register()
-            }
-        } catch {
-            Log.info("login item toggle failed: \(error)")
+        do { try setLoginItem(SMAppService.mainApp.status != .enabled) }
+        catch { Log.info("login item toggle failed: \(error)") }
+    }
+
+    private func setLoginItem(_ enabled: Bool) throws {
+        if enabled != (SMAppService.mainApp.status == .enabled) {
+            if enabled { try SMAppService.mainApp.register() }
+            else { try SMAppService.mainApp.unregister() }
         }
+        refreshSettings()
     }
 }
 

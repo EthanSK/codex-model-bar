@@ -152,7 +152,8 @@ final class ComposerOutline: NSObject {
         change { $0.thickness = thickness }
     }
 
-    private func change(_ edit: (inout ComposerOutlineStyle) -> Void) {
+    /// Settings and the right-click menu use this same preference write and redraw path. — GPT-6.1 Sol
+    func change(_ edit: (inout ComposerOutlineStyle) -> Void) {
         edit(&style)
         Preferences.saveComposerOutline(style, in: defaults)
         update(for: snapshot) // Starts or stops watching when Show changes.
