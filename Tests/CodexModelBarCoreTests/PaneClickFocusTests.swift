@@ -100,6 +100,64 @@ final class PaneClickFocusTests: XCTestCase {
         }
     }
 
+    /// The native 8 December capture returned a 1280×720 empty layer before returning real main-pane text, although the window was 1957×1195. Re-reading must not grant that stale layer the focused-Conversation fallback. Found by Claude Fable 5.2. Fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    func testStaleRendererSizedContainerRetestsWithoutGainingPaneAuthority() throws {
+        let capturedWindow = CGRect(x: 59, y: 52, width: 1957, height: 1195)
+        let capturedMain = CGRect(x: 429, y: 98, width: 743, height: 1149)
+        let stale = PaneClickFocus.Path(nodes: [
+            .init(role: "AXGroup", subrole: "AXEmptyGroup", frame: CGRect(x: 59, y: 52, width: 1280, height: 720)),
+            .init(role: "AXGroup", subrole: "AXEmptyGroup"), .init(role: "AXWebArea"),
+            .init(role: "AXWindow", frame: capturedWindow)
+        ], window: 1, windowFrame: capturedWindow)
+        XCTAssertTrue(stale.needsHitRetest)
+        XCTAssertFalse(stale.isCoarseHit)
+        XCTAssertNil(stale.pane)
+
+        var focus = body(capturedMain, pane: "main")
+        focus.windowFrame = capturedWindow
+        focus.nodes.removeFirst()
+        focus.nodes[0].isFocused = true
+        focus.nodes[0].isEditable = false
+        let point = CGPoint(x: 511, y: 545)
+        XCTAssertNil(PaneClickFocus.plan(click: stale, focus: focus, point: point))
+
+        var freshText = body(capturedMain, pane: "main")
+        freshText.windowFrame = capturedWindow
+        XCTAssertFalse(freshText.needsHitRetest)
+        let plan = try XCTUnwrap(PaneClickFocus.plan(click: freshText, focus: focus, point: point))
+        XCTAssertEqual(plan.pane, "main")
+        XCTAssertEqual(plan.frame, capturedMain)
+        XCTAssertFalse(plan.usesFocusedConversation)
+    }
+
+    func testNeutralRetestsKeepTheOriginalFullWindowFallbackNarrow() {
+        for role in ["AXGroup", "AXWindow", "AXWebArea", "AXScrollArea"] {
+            var hit = PaneClickFocus.Path(nodes: [.init(role: role, frame: window)], window: 1, windowFrame: window)
+            XCTAssertTrue(hit.needsHitRetest, role)
+            XCTAssertTrue(hit.isCoarseHit, role)
+            hit.nodes[0].frame = window.insetBy(dx: 10, dy: 10)
+            XCTAssertTrue(hit.needsHitRetest, role)
+            XCTAssertFalse(hit.isCoarseHit, role)
+            XCTAssertNil(PaneClickFocus.plan(click: hit, focus: editor(main, pane: "main"), point: CGPoint(x: 300, y: 300)))
+        }
+    }
+
+    func testConfirmedConversationAndInteractiveAncestryDoNotRetest() {
+        XCTAssertFalse(body(main, pane: "main").needsHitRetest)
+        for role in ["AXButton", "AXLink", "AXTextArea", "AXTextField", "AXComboBox", "AXMenuItem", "AXCheckBox", "AXSlider", "AXPopUpButton"] {
+            let hit = PaneClickFocus.Path(nodes: [.init(role: "AXGroup", frame: window), .init(role: role)], window: 1, windowFrame: window)
+            XCTAssertFalse(hit.needsHitRetest, role)
+            XCTAssertFalse(hit.isCoarseHit, role)
+        }
+    }
+
+    func testRetestingAnUnknownContainerNeverMakesItAPane() {
+        let hit = PaneClickFocus.Path(nodes: [.init(role: "AXGroup", frame: window.insetBy(dx: 10, dy: 10))], window: 1, windowFrame: window)
+        XCTAssertTrue(hit.needsHitRetest)
+        XCTAssertNil(PaneClickFocus.plan(click: hit, focus: editor(main, pane: "main"), point: CGPoint(x: 300, y: 300)))
+        XCTAssertNil(PaneClickFocus.plan(click: hit, focus: editor(side, pane: "side"), point: CGPoint(x: 800, y: 300)))
+    }
+
     func testUnknownSidePanelNeverUsesGeometryToGuess() {
         var click = body(side, pane: "side")
         click.nodes[2].identifier = "some-other-panel"

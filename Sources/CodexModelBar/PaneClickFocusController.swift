@@ -175,7 +175,7 @@ final class PaneClickFocusController {
         guard let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == AppInfo.codexBundleID else { return } // As in the old helper, a press on Model Bar's own panel above Codex reaches the hit test below, whose owner check rejects it; a session tap has no documented own-process flag.
         let request = Request(revision: revision, keys: Self.keyCount, pid: app.processIdentifier, point: point,
                               clickCount: event.clickCount, dragPoints: hypot(point.x - down.x, point.y - down.y), flowStopRevision: nil)
-        Log.info("pane-focus phase=click request=\(request.revision) highlight=\(request.highlight)")
+        Log.info("pane-focus phase=click request=\(request.revision) highlight=\(request.highlight) click-count=\(request.clickCount)")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) { [weak self] in self?.readClick(request, attempt: 0) } // Existing renderer settle, not a new delay.
     }
 
@@ -206,8 +206,11 @@ final class PaneClickFocusController {
             let clickStarted = ProcessInfo.processInfo.systemUptime // Each sample's 0.75 s budget includes its own hit test or focus lookup (inspector.py 209–231).
             let hit = self.hitTest(request.point)
             let clicked = hit.flatMap { self.path($0, pid: request.pid, started: clickStarted) }
-            if attempt < 3 && (hit == nil || clicked?.proof.isCoarseHit == true) {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in self?.readClick(request, attempt: attempt + 1) }
+            if attempt < 3 && (hit == nil || clicked?.proof.needsHitRetest == true) {
+                // A native empty layer can retain an old frame, so window-size equality must not decide whether to re-read it. Keep the same three-retest limit and the old nil/window-sized settle; other neutral containers re-read without added padding. Pane proof below stays strict. Found by Claude Fable 5.2. Fixed by GPT-6.1 Sol.
+                let delay = hit == nil || clicked?.proof.isCoarseHit == true ? 0.04 : 0
+                Log.info("pane-focus phase=hit-retest request=\(request.revision) attempt=\(attempt + 1) delay-ms=\(Int(delay * 1000))")
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.readClick(request, attempt: attempt + 1) }
                 return
             }
             let focusStarted = ProcessInfo.processInfo.systemUptime

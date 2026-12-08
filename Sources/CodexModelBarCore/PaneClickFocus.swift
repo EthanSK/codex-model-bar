@@ -128,10 +128,15 @@ public enum PaneClickFocus {
             return nil
         }
 
-        public var isCoarseHit: Bool {
+        /// A neutral container without a Conversation can be a transient native hit, even at an old renderer size. Re-read it; this alone never proves a pane or permits focusing. Found by Claude Fable 5.2. Fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        public var needsHitRetest: Bool {
             guard let leaf = nodes.first else { return false }
             return ["AXGroup", "AXWindow", "AXWebArea", "AXScrollArea"].contains(leaf.role)
-                && leaf.frame == windowFrame && !nodes.contains { $0.isConversation || controlRoles.contains($0.role) }
+                && !nodes.contains { $0.isConversation || controlRoles.contains($0.role) }
+        }
+
+        public var isCoarseHit: Bool {
+            needsHitRetest && nodes.first?.frame == windowFrame
         }
 
         /// Re-find the same measured pane after the capture allowance; Chromium may replace its wrapper while the user highlights. Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
