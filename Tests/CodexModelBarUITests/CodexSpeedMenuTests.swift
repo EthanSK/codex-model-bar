@@ -13,6 +13,63 @@ final class CodexSpeedMenuTests: XCTestCase {
         }
     }
 
+    func testInspectionReadsBothFastToggleLabelsWithoutPressingTheToggle() {
+        for tier in [ResponseSpeed.standard, .fast] {
+            let fixture = Fixture(speed: tier.rawValue)
+            fixture.usesFastToggle = true
+            XCTAssertEqual(CodexSpeedMenu.inspect(fixture.menu), .selected(tier))
+            XCTAssertEqual(fixture.pressed, ["model", "model"])
+            XCTAssertEqual(fixture.selectionChecks, 0)
+            XCTAssertEqual(fixture.speed, tier.rawValue)
+        }
+    }
+
+    func testFastToggleVerifyOnlyReadsBothStatesAndRefusesDifferentTiers() {
+        for tier in [ResponseSpeed.standard, .fast] {
+            let fixture = Fixture(speed: tier.rawValue)
+            fixture.usesFastToggle = true
+            XCTAssertEqual(CodexSpeedMenu.run(fixture.menu, speed: tier, readOnly: true), .alreadySelected)
+            XCTAssertEqual(CodexSpeedMenu.run(fixture.menu, speed: .ultrafast, readOnly: true), .refused("ultrafast-not-selected"))
+            XCTAssertEqual(fixture.pressed, ["model", "model", "model", "model"])
+            XCTAssertEqual(fixture.selectionChecks, 0)
+            XCTAssertEqual(fixture.speed, tier.rawValue)
+        }
+    }
+
+    func testFastToggleIsNeverPressedAsASubmenuForADifferentTier() {
+        let transitions: [(ResponseSpeed, ResponseSpeed)] = [(.standard, .fast), (.fast, .standard), (.standard, .ultrafast)]
+        for (current, requested) in transitions {
+            let fixture = Fixture(speed: current.rawValue)
+            fixture.usesFastToggle = true
+            XCTAssertEqual(CodexSpeedMenu.run(fixture.menu, speed: requested, readOnly: false),
+                           .refused("\(requested.rawValue.lowercased())-selection-refused"))
+            XCTAssertEqual(fixture.pressed, ["model", "model"])
+            XCTAssertEqual(fixture.selectionChecks, 0)
+            XCTAssertEqual(fixture.speed, current.rawValue)
+        }
+    }
+
+    func testInspectionRefusesDuplicateOrMixedSpeedSurfaces() {
+        for rows in [[(title: "Enable fast mode", item: "first"), (title: "Enable standard mode", item: "second")],
+                     [(title: "Speed Standard", item: "first"), (title: "Enable fast mode", item: "second")]] {
+            let fixture = Fixture(speed: "Standard")
+            fixture.modelRowsOverride = rows
+            XCTAssertEqual(CodexSpeedMenu.inspect(fixture.menu), .refused("speed-selection-unreadable"))
+            XCTAssertEqual(fixture.pressed, ["model", "model"])
+            XCTAssertEqual(fixture.selectionChecks, 0)
+        }
+    }
+
+    func testInspectionRefusesUnknownFastToggleLabels() {
+        for label in ["Enable faster mode", "Enable fast mode 2x speed"] {
+            let fixture = Fixture(speed: "Standard")
+            fixture.modelRowsOverride = [(title: label, item: "unknown")]
+            XCTAssertEqual(CodexSpeedMenu.inspect(fixture.menu), .refused("speed-selection-unreadable"))
+            XCTAssertEqual(fixture.pressed, ["model", "model"])
+            XCTAssertEqual(fixture.selectionChecks, 0)
+        }
+    }
+
     func testVerifyOnlyReadsNativeUltrafastAndClosesTheMenu() {
         let fixture = Fixture(speed: "Ultrafast")
         XCTAssertEqual(CodexSpeedMenu.run(fixture.menu, speed: .ultrafast, readOnly: true), .alreadySelected)
@@ -72,6 +129,8 @@ final class CodexSpeedMenuTests: XCTestCase {
         var pressed = [String]()
         var maySelect = true
         var selectionChecks = 0
+        var usesFastToggle = false
+        var modelRowsOverride: [(title: String, item: String)]?
         var speedOptions = [(title: "Standard", item: "standard"),
                             (title: "Fast 2x speed", item: "fast"),
                             (title: "Ultrafast 4x speed", item: "ultrafast")]
@@ -82,7 +141,12 @@ final class CodexSpeedMenuTests: XCTestCase {
             CodexSpeedMenu.Menu(items: {
                 switch self.surface {
                 case .closed: return []
-                case .model: return [(title: "Speed " + self.speed, item: "speed-row")]
+                case .model:
+                    if let rows = self.modelRowsOverride { return rows }
+                    if self.usesFastToggle {
+                        return [(title: self.speed == "Fast" ? "Enable standard mode" : "Enable fast mode", item: "fast-toggle")]
+                    }
+                    return [(title: "Speed " + self.speed, item: "speed-row")]
                 case .speed: return self.speedOptions
                 }
             }, press: { item in
@@ -90,6 +154,9 @@ final class CodexSpeedMenuTests: XCTestCase {
                 switch item {
                 case "model": self.surface = self.surface == .closed ? .model : .closed
                 case "speed-row": self.surface = .speed
+                case "fast-toggle":
+                    self.speed = self.speed == "Fast" ? "Standard" : "Fast"
+                    self.surface = .closed
                 case "standard", "fast", "ultrafast":
                     self.speed = item.capitalized
                     self.surface = .closed
