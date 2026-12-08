@@ -28,6 +28,7 @@ enum CodexUI {
     struct Located {
         var modelButton: AXUIElement?
         var composer: AXUIElement?
+        var unpairedFocusedComposer: AXUIElement?
         var scopeAncestors: [AXUIElement] = []
 
         var identity: ComposerIdentity<AXUIElement>? {
@@ -91,7 +92,12 @@ enum CodexUI {
             },
             diagnostic: { if trace.count < 40 { trace.append($0) } }
         )
-        let result = resolver.locate(in: window, focused: focused, previousComposer: previousComposer)
+        var unpairedFocusedComposer: AXUIElement?
+        let result = resolver.locate(in: window, focused: focused, previousComposer: previousComposer) { input in
+            guard let parent = AX.parent(input),
+                  CodexComposerFocus.isKnownComposerContainer(AX.attribute(parent, "AXDOMClassList") ?? []) else { return }
+            unpairedFocusedComposer = input // Reuse the existing completed window scan; this display hint never becomes an action's paired composer.
+        }
         if interrupted {
             Log.info("composer-scan interrupted-for-action duration-ms=\(Int((ProcessInfo.processInfo.systemUptime - started) * 1000))")
             return nil // A partial walk must not replace the last result; the caller keeps it and walks again after the action.
@@ -104,7 +110,7 @@ enum CodexUI {
             lastDiagnostic = lookupDiagnostic
             lastDiagnosticAt = Date()
         }
-        guard let result else { return Located() }
+        guard let result else { return Located(unpairedFocusedComposer: unpairedFocusedComposer) }
         return Located(modelButton: result.modelButton, composer: result.composer,
                        scopeAncestors: result.scopeAncestors)
     }
@@ -117,6 +123,11 @@ enum CodexUI {
     /// The model watcher's proven composer in this exact window; display callers must still check its real internal focus. — GPT-6.1 Sol
     static func pairedComposer(in window: AXUIElement) -> AXUIElement? {
         Cache.windowForLocated.map { CFEqual($0, window) } == true ? Cache.located.composer : nil
+    }
+
+    /// Same-window native focused candidate before the model control exists; the outline rechecks its attachment and focused flag. — GPT-6.1 Sol
+    static func unpairedFocusedComposer(in window: AXUIElement) -> AXUIElement? {
+        Cache.windowForLocated.map { CFEqual($0, window) } == true ? Cache.located.unpairedFocusedComposer : nil
     }
     static func speedConversation(in window: AXUIElement) -> AXUIElement? {
         CodexComposerFocus.conversation(in: window, previousComposer: Cache.windowForLocated.map { CFEqual($0, window) } == true ? Cache.located.composer : nil)

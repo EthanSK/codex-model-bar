@@ -206,7 +206,11 @@ final class ComposerOutline: NSObject {
 
     /// Codex's actual focused composer and its visible box, including its keyboard handoff to Agent Flow. Call on `AX.queue`. — Claude Opus 5.5; GPT-6.1 Sol
     private static func focusedComposer(pid: pid_t, trackedInput: AXUIElement?) -> FocusRead {
-        let keyboardOwnerPID = AX.keyboardOwnerPID()
+        let keyboardOwnerPID: pid_t? = AX.keyboardOwnerPID() ?? {
+            guard let focusedApplication: AXUIElement = AX.attribute(AXUIElementCreateSystemWide(), kAXFocusedApplicationAttribute) else { return nil }
+            var focusedApplicationPID: pid_t = 0
+            return AXUIElementGetPid(focusedApplication, &focusedApplicationPID) == .success ? focusedApplicationPID : nil
+        }() // Native AXFocusedApplication identifies the keyboard app when Chromium omits the optional focused-element property. Display only; action handlers retain their stricter keyboard-owner check.
         let agentFlowPIDs = Set(NSRunningApplication.runningApplications(withBundleIdentifier: AppInfo.agentFlowBundleID).map(\.processIdentifier))
         guard hasOutlineKeyboardContext(codexPID: pid, frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
                                         keyboardOwnerPID: keyboardOwnerPID, agentFlowPIDs: agentFlowPIDs),
@@ -221,16 +225,24 @@ final class ComposerOutline: NSObject {
         } else {
             if let focused, AX.role(focused) == kAXTextAreaRole as String, let parent = AX.parent(focused) {
                 let classes: [String] = AX.attribute(parent, "AXDOMClassList") ?? []
-                hasContainerProof = isKnownComposerContainer(classes)
+                hasContainerProof = CodexComposerFocus.isKnownComposerContainer(classes)
             }
             input = AX.focusedWindow(pid: pid).flatMap {
+                if focused == nil {
+                    guard let candidate = CodexUI.pairedComposer(in: $0) ?? CodexUI.unpairedFocusedComposer(in: $0),
+                          let parent = AX.parent(candidate),
+                          CodexComposerFocus.isKnownComposerContainer(AX.attribute(parent, "AXDOMClassList") ?? []) else { return nil }
+                    return CodexComposerFocus.focusedInput(in: $0, containerProvenComposer: candidate) // A completed scan and fresh AXFocused/window path identify the real first-open input without focusing it or waiting for model controls.
+                }
                 if hasContainerProof, let focused,
                    let input = CodexComposerFocus.focusedInput(in: $0, containerProvenComposer: focused) { return input } // The measured component identifies a first-open input before its model button mounts. Reciprocal window/embedded-page and internal-focus checks remain. Model-control delay found by Claude Opus 5.5. Fixed by GPT-6.1 Sol.
                 return CodexComposerFocus.focusedInput(in: $0, previousComposer: trackedInput) ?? CodexUI.pairedComposer(in: $0) // The paired candidate also covers group/page focus; the action resolver keeps its original API and strict behaviour.
             }
         }
         guard let input else { return .missing("no-input app-focus-error=\(focusError.rawValue) role=\(focused.map(AX.role) ?? "none") container-proof=\(hasContainerProof)") }
-        guard CodexComposerFocus.hasInternalFocus(input, pid: pid) else { // Display only: Agent Flow Primary captures no recipient and returns the keyboard to this real Codex input. Never guess the last pane or loosen the action handlers' `hasFocus` check (Ethan, Codex chat 01a250e2-0e71-7581-9664-340fb0c2b7e3).
+        let currentFocused: AXUIElement? = AX.attribute(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute)
+        let flaggedWithoutAppElement = focused == nil && currentFocused == nil && AX.isFocused(input)
+        guard CodexComposerFocus.hasInternalFocus(input, pid: pid) || flaggedWithoutAppElement else { // Display only: Agent Flow Primary captures no recipient and returns the keyboard to this real Codex input. Never guess the last pane or loosen the action handlers' `hasFocus` check (Ethan, Codex chat 01a250e2-0e71-7581-9664-340fb0c2b7e3).
             return .missing("not-internal-focus app-focus-error=\(focusError.rawValue) role=\(focused.map(AX.role) ?? "none") input-focused=\(AX.isFocused(input))")
         }
         guard let inputBounds = CodexWindowTracker.axFrame(input) else { return .missing("input-frame-unavailable") }
@@ -244,15 +256,11 @@ final class ComposerOutline: NSObject {
     static func visibleComposerBounds(inputBounds: CGRect, parentBounds: CGRect?, parentClasses: [String]) -> CGRect {
         guard let parentBounds, parentBounds.contains(inputBounds) else { return inputBounds }
         // Ethan's "slight gap": native edge pixels on Codex 26.1201.41126 put this layout body's paint one point inside its AX frame. Apply that fit only to the measured component, matching the CSS-module base name rather than its changing hash; never shrink a bare text area or an unknown replacement container. The outline path and radius then follow this painted box. — GPT-6.1 Sol
-        guard isKnownComposerContainer(parentClasses) else { return parentBounds }
+        guard CodexComposerFocus.isKnownComposerContainer(parentClasses) else { return parentBounds }
         let paintedBounds = parentBounds.insetBy(dx: 1, dy: 1)
         return paintedBounds.contains(inputBounds) ? paintedBounds : parentBounds
     }
 
-    /// The same measured Codex component identifies its paint and its input before model metadata is ready. — GPT-6.1 Sol
-    static func isKnownComposerContainer(_ classes: [String]) -> Bool {
-        classes.contains { $0.hasPrefix("ComposerLayoutBody-") }
-    }
 }
 
 /// Same non-activating floating setup as `BarPanel`, but it ignores the mouse, so clicks and typing reach Codex underneath. — Claude Opus 5.5

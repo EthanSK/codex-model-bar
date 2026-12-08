@@ -43,6 +43,11 @@ public struct ComposerLocator<Node> {
     }
 
     public func locate(in root: Node, focused: Node?, previousComposer: Node?) -> Located? {
+        locate(in: root, focused: focused, previousComposer: previousComposer, onUnpairedFocusedInput: { _ in })
+    }
+
+    /// Display callers may reuse an unpaired focused input from this completed scan; actions still require the model/input pair. — GPT-6.1 Sol
+    public func locate(in root: Node, focused: Node?, previousComposer: Node?, onUnpairedFocusedInput: (Node) -> Void) -> Located? {
         // Discover controls from the live window. Chromium's AXParent and
         // AXChildren are not necessarily reciprocal across flattened web groups.
         // Requiring that reciprocity rejects a valid focused side composer.
@@ -100,6 +105,7 @@ public struct ComposerLocator<Node> {
         let flagged = inputs.filter(hasKeyboardFocus)
         if flagged.count == 1 {
             guard let selected = candidates.first(where: { equals($0.composer, flagged[0]) }) else {
+                if scan.complete { onUnpairedFocusedInput(flagged[0]) } // No second tree walk or guessed first input while model controls are loading.
                 diagnostic("rejected=unpaired-focused-flag")
                 return nil
             }

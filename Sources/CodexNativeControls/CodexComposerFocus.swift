@@ -45,10 +45,15 @@ public enum CodexComposerFocus {
     /// Display-only lookup before model controls mount; the caller supplies this exact input's measured native composer-container proof. Existing action lookup is unchanged. — GPT-6.1 Sol
     public static func focusedInput(in window: AXUIElement, containerProvenComposer: AXUIElement) -> AXUIElement? {
         var pid: pid_t = 0
-        guard AXUIElementGetPid(window, &pid) == .success,
-              let focused: AXUIElement = CodexAX.attribute(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute),
-              CFEqual(focused, containerProvenComposer) else { return nil } // A focus change must not transfer the component proof to another field.
-        return inputLocator.focusedInput(in: window, focused: focused, hasComposerContainerProof: true)
+        guard AXUIElementGetPid(window, &pid) == .success else { return nil }
+        let focused: AXUIElement? = CodexAX.attribute(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute)
+        guard focused.map({ CFEqual($0, containerProvenComposer) }) ?? CodexAX.isFocused(containerProvenComposer) else { return nil } // First-open Codex can omit AXFocusedUIElement while the actual input publishes AXFocused=true. Never accept a different nonnil focused field.
+        return inputLocator.focusedInput(in: window, focused: containerProvenComposer, hasComposerContainerProof: true)
+    }
+
+    /// Measured Codex composer identity, shared by its paint fit and discovery before model metadata mounts. — GPT-6.1 Sol
+    public static func isKnownComposerContainer(_ classes: [String]) -> Bool {
+        classes.contains { $0.hasPrefix("ComposerLayoutBody-") }
     }
 
     /// Capture the intended pane before activation can restore the previously used input.

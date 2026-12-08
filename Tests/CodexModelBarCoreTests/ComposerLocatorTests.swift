@@ -2,6 +2,45 @@ import XCTest
 @testable import CodexModelBarCore
 
 final class ComposerLocatorTests: XCTestCase {
+    func testUnpairedFirstArrivalPublishesOnlyTheUniqueFocusedInputFromACompleteScan() {
+        let tree = Tree()
+        tree.models = []
+        tree.focusedInputs = ["side-input"]
+        var published: [String] = []
+        XCTAssertNil(tree.locator.locate(in: "window", focused: nil, previousComposer: "main-input", onUnpairedFocusedInput: { published.append($0) }))
+        XCTAssertEqual(published, ["side-input"], "Display discovery reuses the existing scan without granting model actions an unpaired composer")
+        for flags: Set<String> in [[], ["main-input", "side-input"]] {
+            tree.focusedInputs = flags
+            published = []
+            XCTAssertNil(tree.locator.locate(in: "window", focused: nil, previousComposer: nil, onUnpairedFocusedInput: { published.append($0) }))
+            XCTAssertTrue(published.isEmpty, "No first-input guess when focus flags are missing or ambiguous")
+        }
+    }
+
+    func testUnpairedDiscoveryRejectsPartialScansAndEmbeddedOrContradictoryFocus() {
+        let nodes = ["window": ["app-web"], "app-web": ["composer", "browser-web"] + (0..<40).map { "tail-\($0)" },
+                     "composer": ["input"], "browser-web": ["foreign-input"]]
+        let parents = ["app-web": "window", "composer": "app-web", "input": "composer",
+                       "browser-web": "app-web", "foreign-input": "browser-web"]
+        var interrupted = false
+        var published: [String] = []
+        let locator = ComposerLocator<String>(children: {
+            if $0 == "input" { interrupted = true }
+            return nodes[$0] ?? []
+        }, parent: { parents[$0] }, isTextArea: { $0.hasSuffix("input") }, isModelButton: { _ in false },
+            equals: ==, hasKeyboardFocus: { _ in true }, isWebArea: { $0.hasSuffix("-web") }, isInterrupted: { interrupted })
+        XCTAssertNil(locator.locate(in: "window", focused: nil, previousComposer: nil, onUnpairedFocusedInput: { published.append($0) }))
+        XCTAssertTrue(published.isEmpty, "A partial scan cannot establish uniqueness")
+        published = []
+        let embedded = ComposerLocator<String>(children: { nodes[$0] ?? [] }, parent: { parents[$0] },
+            isTextArea: { $0.hasSuffix("input") }, isModelButton: { _ in false }, equals: ==,
+            hasKeyboardFocus: { $0 == "foreign-input" }, isWebArea: { $0.hasSuffix("-web") })
+        XCTAssertNil(embedded.locate(in: "window", focused: nil, previousComposer: nil, onUnpairedFocusedInput: { published.append($0) }))
+        XCTAssertTrue(published.isEmpty)
+        XCTAssertNil(embedded.locate(in: "window", focused: "foreign-input", previousComposer: nil, onUnpairedFocusedInput: { published.append($0) }))
+        XCTAssertTrue(published.isEmpty, "A different explicit focused field must not be replaced by a flag")
+    }
+
     func testFirstOpenRegionlessComposerHasPairingProofWithoutAPreviousInput() throws {
         let nodes = ["window": ["app-web", "editor-input"], "app-web": ["question-input", "composer"],
                      "composer": ["input", "model"]]

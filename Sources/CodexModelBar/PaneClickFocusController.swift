@@ -31,6 +31,7 @@ final class PaneClickFocusController {
         let clickCount: Int
         let dragPoints: CGFloat
         let flowStopRevision: UInt? // The old helper admits Flow state after its initial AX samples, not at mouse-up. Found and fixed by GPT-6.1 Sol.
+        var appReturn = false // The old helper's app-return current() also vetoed a pending or held mouse press at every restore boundary, through the final write and verification (inspector.py 845–847); a press can begin before its monitor callback advances `revision`. Audit PF3. — Claude Opus 5.5
         var highlight: Bool { PaneClickFocus.isHighlight(clickCount: clickCount, dragPoints: dragPoints) }
     }
     private struct Target {
@@ -43,6 +44,7 @@ final class PaneClickFocusController {
     }
 
     private var mouseMonitor: Any?
+    private var ownMouseMonitor: Any? // Global monitors never see Model Bar's own panels; the old session tap saw every process's presses.
     private var workspaceObservers: [NSObjectProtocol] = []
     private var flowObservers: [NSObjectProtocol] = []
     private var revision: UInt = 0
@@ -80,8 +82,9 @@ final class PaneClickFocusController {
     func stop() {
         precondition(Thread.isMainThread)
         revision &+= 1
-        if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
+        for monitor in [mouseMonitor, ownMouseMonitor].compactMap({ $0 }) { NSEvent.removeMonitor(monitor) }
         mouseMonitor = nil
+        ownMouseMonitor = nil
         workspaceObservers.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
         workspaceObservers.removeAll()
         flowObservers.forEach(DistributedNotificationCenter.default().removeObserver)
@@ -92,14 +95,25 @@ final class PaneClickFocusController {
     private func rearmMonitor() {
         revision &+= 1
         mouseDown = nil
-        if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
-        mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
-            self?.mouseEvent(event)
+        for monitor in [mouseMonitor, ownMouseMonitor].compactMap({ $0 }) { NSEvent.removeMonitor(monitor) }
+        let mask: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseUp, .rightMouseDown, .otherMouseDown] // The old listen-only tap's exact mask (mouse_monitor.py 23–24).
+        mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
+            self?.mouseEvent(event, ownProcess: false)
+        }
+        ownMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+            self?.mouseEvent(event, ownProcess: true)
+            return event // Observe only; Model Bar's own controls still receive the click.
         }
         Log.info("pane-focus listener=\(mouseMonitor == nil ? "unavailable" : "installed")")
     }
 
-    private func mouseEvent(_ event: NSEvent) {
+    /// The one click route for both monitors. Like the old tap, any right/other press cancels pending work, and a press on Model Bar's own panel cancels without planning a Codex focus. — Claude Opus 5.5
+    private func mouseEvent(_ event: NSEvent, ownProcess: Bool) {
+        guard event.type == .leftMouseDown || event.type == .leftMouseUp else {
+            revision &+= 1 // The old tap's right/other-down cancellation (inspector.py 453–456).
+            mouseDown = nil
+            return
+        }
         guard let point = event.cgEvent?.location else { return }
         if event.type == .leftMouseDown {
             revision &+= 1
@@ -109,6 +123,7 @@ final class PaneClickFocusController {
         guard let down = mouseDown else { revision &+= 1; return }
         mouseDown = nil
         revision &+= 1
+        guard !ownProcess else { return } // The old helper's request for such a click hit a non-Codex owner and planned nothing; skip that AX read into this process.
         guard let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == AppInfo.codexBundleID else { return }
         let request = Request(revision: revision, keys: Self.keyCount, pid: app.processIdentifier, point: point,
                               clickCount: event.clickCount, dragPoints: hypot(point.x - down.x, point.y - down.y), flowStopRevision: nil)
@@ -123,6 +138,7 @@ final class PaneClickFocusController {
             else if Self.keyCount != request.keys { reason = "newer-key" }
             else if request.highlight && !self.flow.permitsHighlight(capturedStopRevision: request.flowStopRevision) { reason = "flow-state-changed-after-admission" }
             else if NSWorkspace.shared.frontmostApplication?.processIdentifier != request.pid { reason = "foreground-changed" }
+            else if request.appReturn && (self.mouseDown != nil || NSEvent.pressedMouseButtons != 0) { reason = "mouse-pressed-during-app-return" } // Native mask catches a press whose monitor callback has not run yet.
             else { reason = nil }
             if let reason, request.highlight, self.lastCancelledHighlight != request.revision {
                 self.lastCancelledHighlight = request.revision
@@ -221,9 +237,9 @@ final class PaneClickFocusController {
             if CFEqual(initial, input) {
                 guard self.selectionLength(input) == 0, self.setFocused(conversation) else { return }
                 // Chromium ignores AXFocused=false. Renew through this exact Conversation, as the existing helper does.
-                self.verify(conversation, target: target, request: request, allowedOther: input) { [weak self] in self?.focusInput(target, request: request) }
+                self.verify(conversation, target: target, request: request, onlyOtherAllowed: input) { [weak self] in self?.focusInput(target, request: request) }
             } else {
-                self.focusInput(target, request: request, previous: initial)
+                self.focusInput(target, request: request)
             }
         }
     }
@@ -244,27 +260,30 @@ final class PaneClickFocusController {
         if request.highlight { Log.info("pane-focus phase=skipped request=\(request.revision) reason=\(reason)") }
     }
 
-    private func focusInput(_ target: Target, request: Request, previous: AXUIElement? = nil) {
+    private func focusInput(_ target: Target, request: Request) {
         guard isCurrent(request), sameWindow(target.input, target.window), setFocused(target.input) else { return }
-        verify(target.input, target: target, request: request, allowedOther: previous ?? target.conversation) { [weak self] in
+        verify(target.input, target: target, request: request) { [weak self] in
             guard let self else { return }
-            self.placeCaret(target, request: request)
-            Log.info("pane-focus phase=focused request=\(request.revision) pane=\(target.pane) input=\(CFHash(target.input)) verified=true")
+            let caret = self.placeCaret(target, request: request)
+            Log.info("pane-focus phase=focused request=\(request.revision) pane=\(target.pane) input=\(CFHash(target.input)) verified=true caret=\(caret)")
             self.laterRead(request, delay: 0.6) { [weak self] in self?.checkHeld(target, request: request) }
         }
     }
 
     /// Each verification read runs separately on the existing AX queue; 300 ms/3 s selection waits and 600 ms hold checks never block other Model Bar controls. — GPT-6.1 Sol
-    private func verify(_ element: AXUIElement, target: Target, request: Request, allowedOther: AXUIElement,
+    /// `onlyOtherAllowed` is only for the Conversation reset, which stops on anything but the input it is leaving. Ordinary write, recovery and app-return confirmation keep re-reading for 200 ms through unreadable or intermediate focus, as pane_focuser.py 193–210, 270–279 and 113–118 do; Chromium can expose the target Conversation before its composer. Audit PF1. — Claude Opus 5.5
+    private func verify(_ element: AXUIElement, target: Target, request: Request, onlyOtherAllowed: AXUIElement? = nil,
                         until: TimeInterval = ProcessInfo.processInfo.systemUptime + 0.2, success: @escaping () -> Void) {
-        guard isCurrent(request), sameWindow(target.input, target.window), let actual = focused(application(target.pid)) else { return }
-        if CFEqual(actual, element) { success(); return }
-        guard CFEqual(actual, allowedOther), ProcessInfo.processInfo.systemUptime < until else {
+        guard isCurrent(request), sameWindow(target.input, target.window) else { return }
+        let actual = focused(application(target.pid))
+        if let actual, CFEqual(actual, element) { success(); return }
+        let keepsReading = onlyOtherAllowed.map { other in actual.map { CFEqual($0, other) } ?? false } ?? true // Reset keeps pane_focuser.py 175–186: an unreadable or different focus ends it.
+        guard keepsReading, ProcessInfo.processInfo.systemUptime < until else {
             Log.info("pane-focus phase=verify request=\(request.revision) pane=\(target.pane) verified=false")
             return
         }
         laterRead(request, delay: 0.025) { [weak self] in
-            self?.verify(element, target: target, request: request, allowedOther: allowedOther, until: until, success: success)
+            self?.verify(element, target: target, request: request, onlyOtherAllowed: onlyOtherAllowed, until: until, success: success)
         }
     }
 
@@ -275,13 +294,16 @@ final class PaneClickFocusController {
             return
         }
         // One recovery only for the observed failure where this same Conversation takes focus back; never a loop or another editor.
+        let measured = { self.isConversation(target.conversation) && self.frame(target.conversation) == target.frame } // pane_focuser.py is_region, checked before the lookup and again before the write (259, 265). Audit PF5.
         guard CFEqual(actual, target.conversation), sameWindow(target.conversation, target.window),
-              frame(target.conversation) == target.frame, let input = findInput(target.conversation, frame: target.frame),
+              measured(), let input = findInput(target.conversation, frame: target.frame),
               CFEqual(input, target.input), selectionLength(input) == 0, isCurrent(request),
-              isFocused(target.conversation, app: application(target.pid)), setFocused(input) else { return }
-        verify(input, target: target, request: request, allowedOther: target.conversation) { [weak self] in
-            self?.placeCaret(target, request: request)
-            Log.info("pane-focus phase=recovered-once request=\(request.revision) pane=\(target.pane) verified=true")
+              isFocused(target.conversation, app: application(target.pid)), sameWindow(target.input, target.window),
+              measured(), setFocused(input) else { return }
+        verify(input, target: target, request: request) { [weak self] in
+            guard let self else { return }
+            let caret = self.placeCaret(target, request: request)
+            Log.info("pane-focus phase=recovered-once request=\(request.revision) pane=\(target.pane) verified=true caret=\(caret)")
         }
     }
 
@@ -307,7 +329,8 @@ final class PaneClickFocusController {
         revision &+= 1
         let pid = app.processIdentifier
         let returning = notification.name == NSWorkspace.didActivateApplicationNotification
-        let request = Request(revision: revision, keys: Self.keyCount, pid: pid, point: .zero, clickCount: 1, dragPoints: 0, flowStopRevision: flow.stopRevision)
+        let request = Request(revision: revision, keys: Self.keyCount, pid: pid, point: .zero, clickCount: 1, dragPoints: 0, flowStopRevision: flow.stopRevision,
+                              appReturn: returning)
         AX.enqueueAction { [weak self] in
             guard let self else { return }
             if returning { self.restore(request) }
@@ -327,15 +350,14 @@ final class PaneClickFocusController {
 
     private func restore(_ request: Request) {
         defer { remembered = nil } // Exactly one return attempt; never retain a closed/replaced input as a later fallback.
-        guard let target = remembered, target.pid == request.pid, isCurrent(request),
-              DispatchQueue.main.sync(execute: { self.mouseDown == nil && NSEvent.pressedMouseButtons == 0 }),
+        guard let target = remembered, target.pid == request.pid, isCurrent(request), // `appReturn` makes every isCurrent here and in verify include the pressed-mouse veto.
               let initial = focused(application(request.pid)), sameWindow(initial, target.window),
               sameWindow(target.input, target.window), isComposer(initial) || isConversation(initial),
-              isComposer(target.input), contains(target.input, in: target.conversation),
-              frame(target.conversation) == target.frame, isCurrent(request),
-              isFocused(initial, app: application(request.pid)), !CFEqual(initial, target.input) else { return }
+              conversation(around: target.input, frame: target.frame) != nil, isComposer(target.input), // Re-find the measured Conversation around the same input, as pane_focuser.py restore 101 does; a rebuilt wrapper alone must not block return. Audit PF2.
+              isCurrent(request), isFocused(initial, app: application(request.pid)), sameWindow(target.input, target.window),
+              !CFEqual(initial, target.input) else { return }
         if setFocused(target.input) {
-            verify(target.input, target: target, request: request, allowedOther: initial) {
+            verify(target.input, target: target, request: request) {
                 Log.info("pane-focus phase=restored pane=\(target.pane) verified=true") // No caret write on app return: preserve the draft's exact selection.
             }
         }
@@ -431,15 +453,16 @@ final class PaneClickFocusController {
         return CGRect(origin: point, size: dimensions)
     }
 
-    private func contains(_ node: AXUIElement, in ancestor: AXUIElement) -> Bool {
+    /// The nearest ancestor that is a Conversation at the measured frame (pane_focuser.py `conversation` 219–234); never searches for another input. — Claude Opus 5.5
+    private func conversation(around node: AXUIElement, frame measured: CGRect) -> AXUIElement? {
         var next: AXUIElement? = node
         for _ in 0..<48 {
-            guard let current = next else { return false }
-            if CFEqual(current, ancestor) { return true }
+            guard let current = next else { return nil }
             AXUIElementSetMessagingTimeout(current, 0.06)
+            if isConversation(current), frame(current) == measured { return current }
             next = AX.parent(current)
         }
-        return false
+        return nil
     }
     private func sameWindow(_ node: AXUIElement, _ window: AXUIElement) -> Bool {
         guard let current: AXUIElement = AX.attribute(node, kAXWindowAttribute) else { return false }
@@ -467,12 +490,17 @@ final class PaneClickFocusController {
         var range = CFRange()
         return AXValueGetValue(value, .cfRange, &range) ? range.length : nil
     }
-    private func placeCaret(_ target: Target, request: Request) {
-        guard isCurrent(request), isFocused(target.input, app: application(target.pid)), sameWindow(target.input, target.window),
-              let count: Int = AX.attribute(target.input, kAXNumberOfCharactersAttribute), selectionLength(target.input) == 0 else { return }
+    /// Puts a zero-length caret at the draft's end without reading its text, and returns the real outcome for the log (pane_focuser.py `place_caret` 306–332). — Claude Opus 5.5
+    private func placeCaret(_ target: Target, request: Request) -> String {
+        let exact = { self.isCurrent(request) && self.isFocused(target.input, app: self.application(target.pid)) && self.sameWindow(target.input, target.window) }
+        guard exact() else { return "superseded" }
+        guard let count: Int = AX.attribute(target.input, kAXNumberOfCharactersAttribute) else { return "length-unreadable" }
         var range = CFRange(location: count, length: 0)
-        guard let value = AXValueCreate(.cfRange, &range), isCurrent(request) else { return }
-        AXUIElementSetAttributeValue(target.input, kAXSelectedTextRangeAttribute as CFString, value)
+        guard let value = AXValueCreate(.cfRange, &range) else { return "range-unavailable" }
+        guard selectionLength(target.input) == 0 else { return "selection-present-or-unreadable" }
+        guard exact() else { return "superseded" } // Codex can move focus during the reads above; the old setter's final predicate re-read exact focus and window (325–329). Audit PF4.
+        let error = AXUIElementSetAttributeValue(target.input, kAXSelectedTextRangeAttribute as CFString, value)
+        return error == .success ? "placed" : "refused-\(error.rawValue)" // Audit PF6: focus confirmation alone does not prove a caret.
     }
 
     static func legacyHelperOwnsCodex(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Bool {
