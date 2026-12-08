@@ -2,6 +2,20 @@ import XCTest
 @testable import CodexModelBarCore
 
 final class ComposerLocatorTests: XCTestCase {
+    func testFirstOpenRegionlessComposerHasPairingProofWithoutAPreviousInput() throws {
+        let nodes = ["window": ["app-web", "editor-input"], "app-web": ["question-input", "composer"],
+                     "composer": ["input", "model"]]
+        var parents: [String: String] = [:]
+        for (parent, children) in nodes { for child in children { parents[child] = parent } }
+        let locator = ComposerLocator<String>(children: { nodes[$0] ?? [] }, parent: { parents[$0] },
+            isTextArea: { $0 == "input" || $0.hasSuffix("-input") }, isModelButton: { $0 == "model" },
+            equals: ==, isWebArea: { $0 == "app-web" })
+        XCTAssertNil(locator.focusedInput(in: "window", focused: "input"), "The Conversation-only route cannot identify a first-open regionless composer")
+        XCTAssertEqual(try XCTUnwrap(locator.locate(in: "window", focused: "input", previousComposer: nil)).composer, "input")
+        XCTAssertNil(locator.locate(in: "window", focused: "question-input", previousComposer: nil))
+        XCTAssertNil(locator.locate(in: "window", focused: "editor-input", previousComposer: nil))
+    }
+
     func testEmbeddedBrowserTreeIsNotReadOrAcceptedAsAComposer() {
         let nodes = ["window": ["app-web"], "app-web": ["browser-web", "composer"],
                      "browser-web": ["foreign-input", "foreign-model"],

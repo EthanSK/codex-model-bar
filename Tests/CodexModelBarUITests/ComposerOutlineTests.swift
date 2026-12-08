@@ -1,5 +1,6 @@
 import XCTest
 import AppKit
+import QuartzCore
 import CodexModelBarCore
 @testable import CodexModelBar
 
@@ -46,6 +47,55 @@ final class ComposerOutlineTests: XCTestCase {
         XCTAssertFalse(panel.canBecomeMain)
         XCTAssertTrue(panel.styleMask.contains(.nonactivatingPanel))
         XCTAssertFalse(panel.isOpaque)
+    }
+
+    func testHeightEasingNeverTrailsAWindowMovePaneSwitchOrFirstAppearance() {
+        let before = CGRect(x: 100, y: 300, width: 700, height: 100)
+        let grown = CGRect(x: 100, y: 250, width: 700, height: 150)
+        XCTAssertTrue(ComposerOutline.animatesHeight(from: before, to: grown, sameInput: true, reduceMotion: false, style: ComposerOutlineStyle()))
+        XCTAssertTrue(ComposerOutline.animatesHeight(from: grown, to: before, sameInput: true, reduceMotion: false, style: ComposerOutlineStyle()))
+        XCTAssertFalse(ComposerOutline.animatesHeight(from: before, to: grown, sameInput: false, reduceMotion: false, style: ComposerOutlineStyle()))
+        XCTAssertFalse(ComposerOutline.animatesHeight(from: nil, to: grown, sameInput: true, reduceMotion: false, style: ComposerOutlineStyle()))
+        XCTAssertFalse(ComposerOutline.animatesHeight(from: before, to: grown, sameInput: true, reduceMotion: true, style: ComposerOutlineStyle()))
+        XCTAssertFalse(ComposerOutline.animatesHeight(from: before, to: grown.offsetBy(dx: 0, dy: 10), sameInput: true, reduceMotion: false, style: ComposerOutlineStyle()))
+        XCTAssertFalse(ComposerOutline.animatesHeight(from: before, to: before, sameInput: true, reduceMotion: false, style: ComposerOutlineStyle()))
+        XCTAssertFalse(ComposerOutline.animatesHeight(from: before, to: CGRect(x: 100, y: 250, width: 650, height: 150), sameInput: true, reduceMotion: false, style: ComposerOutlineStyle()))
+    }
+
+    func testNativeHeightAnimationKeepsTheFinalStrokeAndOnlyTwoAnimations() throws {
+        let view = ComposerOutlineView(style: ComposerOutlineStyle())
+        view.frame = CGRect(x: 0, y: 0, width: 740, height: 140)
+        view.layoutSubtreeIfNeeded()
+        let original = try XCTUnwrap(view.displayedPath)
+        view.outlineBounds = CGRect(x: 0, y: 0, width: 740, height: 240)
+        view.layoutSubtreeIfNeeded()
+        let line = try XCTUnwrap(view.layer?.sublayers?.first as? CAShapeLayer)
+        let target = try XCTUnwrap(line.path)
+        let started = ProcessInfo.processInfo.systemUptime
+        for _ in 0..<1000 {
+            view.animateHeight(from: original)
+            XCTAssertEqual(Set(line.animationKeys() ?? []), ["path", "shadowPath"])
+        }
+        print("outline-animation enqueue-us-per-transition=\((ProcessInfo.processInfo.systemUptime - started) * 1000) samples=1000 (layer fixture; excludes WindowServer/GPU rendering)")
+        let animation = try XCTUnwrap(line.animation(forKey: "path") as? CABasicAnimation)
+        XCTAssertEqual(animation.duration, 0.18)
+        XCTAssertEqual((animation.toValue as! CGPath).boundingBoxOfPath, target.boundingBoxOfPath)
+        XCTAssertEqual(line.lineWidth, ComposerOutlineStyle.Thickness.medium.width)
+        XCTAssertEqual(view.layer?.sublayers?.count, 1)
+        view.cancelTransition()
+        XCTAssertNil(line.animationKeys())
+        XCTAssertEqual(line.path?.boundingBoxOfPath, target.boundingBoxOfPath)
+    }
+
+    func testPillThresholdSnapsInsteadOfInterpolatingDifferentGlowPaths() {
+        for thickness in ComposerOutlineStyle.Thickness.allCases {
+            let style = ComposerOutlineStyle(thickness: thickness)
+            let normal = CGRect(x: 100, y: 100, width: 700, height: 100)
+            for height: CGFloat in [20, 48, 49, 120, 600] {
+                let next = CGRect(x: 100, y: 200 - height, width: 700, height: height)
+                XCTAssertEqual(ComposerOutline.animatesHeight(from: normal, to: next, sameInput: true, reduceMotion: false, style: style), height > 48)
+            }
+        }
     }
 
     func testPaintedBoxFitKeepsUnknownContainersAndTextAreaFallbackUnchanged() {

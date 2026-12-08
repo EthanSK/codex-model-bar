@@ -54,4 +54,11 @@ public struct ComposerOutlineStyle: Equatable {
     public func cornerRadius(for lineRect: CGRect) -> CGFloat {
         min(Self.composerCornerRadius + thickness.width / 2, lineRect.width / 2, lineRect.height / 2)
     }
+
+    /// Pill-shaped paths have a different stroked-shadow structure; ease only full rounded rectangles. — GPT-6.1 Sol
+    public func supportsHeightAnimation(aroundComposer composer: CGRect) -> Bool {
+        let rect = lineRect(inPanel: panelFrame(aroundComposer: composer))
+        let diameter = 2 * cornerRadius(for: rect)
+        return rect.height > diameter && rect.width > diameter // Crossing the pill threshold changes the stroked shadow from 16 to 22 path elements, making interpolation undefined. Found by Claude Opus 5.5. Fixed by GPT-6.1 Sol.
+    }
 }

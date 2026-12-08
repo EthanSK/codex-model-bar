@@ -19,6 +19,12 @@ final class ComposerOutline: NSObject {
     private var readInFlight = false
     private var readPending = false
     private var readRevision = 0 // Bumped by stopWatching, like the model watcher's revision, so a read that started before Codex lost the foreground can't draw after Codex comes back.
+    private var lastReadMiss: String?
+
+    private enum FocusRead {
+        case found(input: AXUIElement, composerBounds: CGRect, keyboardOwnerPID: pid_t)
+        case missing(String)
+    }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -52,25 +58,36 @@ final class ComposerOutline: NSObject {
         let requestRevision = readRevision
         AX.queue.async { [weak self] in
             let yielded = AX.hasQueuedAction // A queued toolbar or Agentic Mouse action runs next; the timer reads again shortly, as the model watcher's poll does.
-            let read = yielded ? nil : Self.focusedComposer(pid: pid, trackedInput: trackedInput)
+            let read = yielded ? FocusRead.missing("yielded-to-action") : Self.focusedComposer(pid: pid, trackedInput: trackedInput)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.readInFlight = false
                 if !yielded, self.style.isShown, self.snapshot.codexIsFrontmost, self.snapshot.codexPID == pid { // The tracker may have hidden the outline while this read waited behind other Accessibility work.
                     if self.readRevision != requestRevision || NSWorkspace.shared.frontmostApplication?.processIdentifier != pid { // This read's frontmost check ran earlier on AX.queue. If Ethan switched apps since, the snapshot above changes only on the tracker's next activation notification or 33 ms tick, so recheck live right before drawing, as ModelSwitcher does before acting; otherwise the ring could flash over the other app (review of Codex chat 01a250e2-0e71-7581-9664-340fb0c2b7e3). Found by GPT-6.1 Sol. Fixed by Claude Opus 5.5.
-                        if read != nil { Log.info("composer-outline dropped-read reason=codex-left-during-read") } // Shows the drop in real use; bounded by app switches that land during a read.
+                        if case .found = read { Log.info("composer-outline dropped-read reason=codex-left-during-read") } // Shows the drop in real use; bounded by app switches that land during a read.
                         self.hide(reason: "codex-left-during-read")
                     } else {
-                        let previousInput = self.trackedInput
-                        self.trackedInput = read?.input
-                        if let read, self.isOnScreen(read.composerBounds) {
-                            if self.trackedKeyboardOwnerPID != read.keyboardOwnerPID || previousInput.map({ CFEqual($0, read.input) }) != true {
-                                Log.info("composer-outline target keyboard-owner=\(read.keyboardOwnerPID) codex-pid=\(pid) input-hash=\(CFHash(read.input)) frame=\(read.composerBounds)") // Only ownership or input changes are logged; no draft text is read.
+                        switch read {
+                        case let .found(input, bounds, owner):
+                            let previousInput = self.trackedInput
+                            self.trackedInput = input
+                            self.lastReadMiss = nil
+                            if self.isOnScreen(bounds) {
+                                if self.trackedKeyboardOwnerPID != owner || previousInput.map({ CFEqual($0, input) }) != true {
+                                    Log.info("composer-outline target keyboard-owner=\(owner) codex-pid=\(pid) input-hash=\(CFHash(input)) frame=\(bounds)") // Only ownership or input changes are logged; no draft text is read.
+                                }
+                                self.trackedKeyboardOwnerPID = owner
+                                self.show(around: bounds, sameInput: previousInput.map { CFEqual($0, input) } == true)
+                            } else {
+                                self.hide(reason: "window-off-screen")
                             }
-                            self.trackedKeyboardOwnerPID = read.keyboardOwnerPID
-                            self.show(around: read.composerBounds)
-                        } else {
-                            self.hide(reason: read == nil ? "no-focused-composer" : "window-off-screen")
+                        case let .missing(reason):
+                            self.trackedInput = nil
+                            if self.lastReadMiss != reason {
+                                self.lastReadMiss = reason
+                                Log.info("composer-outline unavailable cause=\(reason)") // Log a changed miss even before the first panel exists; no repeated 5 Hz messages or chat/draft text. Found by Claude Opus 5.5. Fixed by GPT-6.1 Sol.
+                            }
+                            self.hide(reason: "no-focused-composer")
                         }
                     }
                 }
@@ -103,14 +120,16 @@ final class ComposerOutline: NSObject {
 
     // MARK: - Showing and hiding
 
-    private func show(around composer: CGRect) {
+    private func show(around composer: CGRect, sameInput: Bool = false) {
         let wasHidden = panel == nil
         let panel = self.panel ?? ComposerOutlinePanel(style: style)
         self.panel = panel
+        let animate = Self.animatesHeight(from: composerBounds, to: composer, sameInput: sameInput,
+                                          reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, style: style)
         composerBounds = composer
         panel.outlineView.style = style
         let frame = CodexWindowTracker.cocoa(style.panelFrame(aroundComposer: composer))
-        if panel.frame != frame { panel.setFrame(frame, display: true) }
+        panel.follow(frame, animateHeight: animate)
         if !panel.isVisible { panel.orderFrontRegardless() }
         if wasHidden { Log.info("composer-outline shown") }
     }
@@ -129,7 +148,16 @@ final class ComposerOutline: NSObject {
         timer?.invalidate()
         timer = nil
         trackedInput = nil
+        lastReadMiss = nil
         hide(reason: reason)
+    }
+
+    /// Ease only growth of the same bottom-anchored input; first appearance, pane changes and window movement remain immediate. — GPT-6.1 Sol
+    static func animatesHeight(from previous: CGRect?, to current: CGRect, sameInput: Bool, reduceMotion: Bool, style: ComposerOutlineStyle) -> Bool {
+        guard let previous, sameInput, !reduceMotion else { return false }
+        return previous.minX == current.minX && previous.width == current.width
+            && previous.maxY == current.maxY && previous.height != current.height
+            && style.supportsHeightAnimation(aroundComposer: previous) && style.supportsHeightAnimation(aroundComposer: current)
     }
 
     /// Codex can stay frontmost on an empty Space; the tracker lists only the Codex windows on screen now. — Claude Opus 5.5
@@ -177,26 +205,32 @@ final class ComposerOutline: NSObject {
     }
 
     /// Codex's actual focused composer and its visible box, including its keyboard handoff to Agent Flow. Call on `AX.queue`. — Claude Opus 5.5; GPT-6.1 Sol
-    private static func focusedComposer(pid: pid_t, trackedInput: AXUIElement?) -> (input: AXUIElement, composerBounds: CGRect, keyboardOwnerPID: pid_t)? {
+    private static func focusedComposer(pid: pid_t, trackedInput: AXUIElement?) -> FocusRead {
         let keyboardOwnerPID = AX.keyboardOwnerPID()
         let agentFlowPIDs = Set(NSRunningApplication.runningApplications(withBundleIdentifier: AppInfo.agentFlowBundleID).map(\.processIdentifier))
         guard hasOutlineKeyboardContext(codexPID: pid, frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
                                         keyboardOwnerPID: keyboardOwnerPID, agentFlowPIDs: agentFlowPIDs),
-              let keyboardOwnerPID else { return nil }
-        let focused: AXUIElement? = AX.attribute(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute)
+              let keyboardOwnerPID else { return .missing("keyboard-context owner=\(keyboardOwnerPID.map(String.init) ?? "unknown")") }
+        var focusedValue: CFTypeRef?
+        let focusError = AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute as CFString, &focusedValue)
+        let focused = focusedValue.flatMap { CFGetTypeID($0) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil }
         let input: AXUIElement?
         if let trackedInput, let focused, CFEqual(trackedInput, focused) {
             input = trackedInput // Already identified as a composer when first outlined.
         } else {
-            input = AX.focusedWindow(pid: pid).flatMap { CodexComposerFocus.focusedInput(in: $0, previousComposer: trackedInput) } // Only a chat composer inside a Conversation qualifies; other text fields and question-card answer boxes do not.
+            input = AX.focusedWindow(pid: pid).flatMap {
+                CodexComposerFocus.focusedInput(in: $0, previousComposer: trackedInput) ?? CodexUI.pairedComposer(in: $0) // A new chat can expose group/page focus while its composer still has AXFocused=true. The model watcher already proves which field is the same-window composer; the internal-focus check below accepts that real focus without loosening the action handlers. Found and fixed by GPT-6.1 Sol; native missing-outline reproduction by Claude Opus 5.5.
+            }
         }
-        guard let input,
-              CodexComposerFocus.hasInternalFocus(input, pid: pid), // Display only: Agent Flow Primary captures no recipient and returns the keyboard to this real Codex input. Never guess the last pane or loosen the action handlers' `hasFocus` check (Ethan, Codex chat 01a250e2-0e71-7581-9664-340fb0c2b7e3).
-              let inputBounds = CodexWindowTracker.axFrame(input) else { return nil }
+        guard let input else { return .missing("no-input app-focus-error=\(focusError.rawValue) role=\(focused.map(AX.role) ?? "none")") }
+        guard CodexComposerFocus.hasInternalFocus(input, pid: pid) else { // Display only: Agent Flow Primary captures no recipient and returns the keyboard to this real Codex input. Never guess the last pane or loosen the action handlers' `hasFocus` check (Ethan, Codex chat 01a250e2-0e71-7581-9664-340fb0c2b7e3).
+            return .missing("not-internal-focus app-focus-error=\(focusError.rawValue) role=\(focused.map(AX.role) ?? "none") input-focused=\(AX.isFocused(input))")
+        }
+        guard let inputBounds = CodexWindowTracker.axFrame(input) else { return .missing("input-frame-unavailable") }
         let parent = AX.parent(input)
         let box = parent.flatMap(CodexWindowTracker.axFrame)
         let classes: [String] = parent.flatMap { AX.attribute($0, "AXDOMClassList") } ?? []
-        return (input, visibleComposerBounds(inputBounds: inputBounds, parentBounds: box, parentClasses: classes), keyboardOwnerPID)
+        return .found(input: input, composerBounds: visibleComposerBounds(inputBounds: inputBounds, parentBounds: box, parentClasses: classes), keyboardOwnerPID: keyboardOwnerPID)
     }
 
     /// Fit the painted box, while retaining the existing text-area fallback if Codex restructures it. — GPT-6.1 Sol
@@ -212,6 +246,8 @@ final class ComposerOutline: NSObject {
 /// Same non-activating floating setup as `BarPanel`, but it ignores the mouse, so clicks and typing reach Codex underneath. — Claude Opus 5.5
 final class ComposerOutlinePanel: NSPanel {
     let outlineView: ComposerOutlineView
+    private var targetFrame: CGRect?
+    private var transitionRevision = 0
 
     init(style: ComposerOutlineStyle) {
         outlineView = ComposerOutlineView(style: style)
@@ -231,12 +267,46 @@ final class ComposerOutlinePanel: NSPanel {
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+
+    /// Animate the existing layer, not repeated window resizes or Accessibility reads. — GPT-6.1 Sol
+    func follow(_ target: CGRect, animateHeight: Bool) {
+        guard targetFrame != target else { return } // An unchanged geometry read must not restart or cancel a transition.
+        let previousFrame = frame
+        let previousPath = outlineView.displayedPath
+        targetFrame = target
+        transitionRevision += 1 // Removing an interrupted animation calls its completion too; an older completion must never move a newer target back.
+        let revision = transitionRevision
+        outlineView.cancelTransition()
+        guard animateHeight, isVisible, let previousPath else {
+            setFrame(target, display: false)
+            outlineView.outlineBounds = CGRect(origin: .zero, size: target.size)
+            outlineView.layoutSubtreeIfNeeded()
+            return
+        }
+        let envelope = previousFrame.union(target) // Shrinking needs the old path's space until the animation finishes, otherwise its top is clipped.
+        var translation = CGAffineTransform(translationX: previousFrame.minX - envelope.minX, y: previousFrame.minY - envelope.minY)
+        let start = previousPath.copy(using: &translation)
+        setFrame(envelope, display: false)
+        outlineView.outlineBounds = target.offsetBy(dx: -envelope.minX, dy: -envelope.minY)
+        outlineView.layoutSubtreeIfNeeded()
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self] in
+            guard let self, self.transitionRevision == revision, self.isVisible else { return }
+            self.setFrame(target, display: false) // Return the transparent panel to its exact final size; no animation timer or permanently oversized window.
+            self.outlineView.outlineBounds = CGRect(origin: .zero, size: target.size)
+            self.outlineView.layoutSubtreeIfNeeded()
+        }
+        outlineView.animateHeight(from: start)
+        CATransaction.commit()
+    }
 }
 
 /// The rounded line and its optional soft glow. It draws nothing inside the composer, so text contrast is unchanged. — Claude Opus 5.5
 final class ComposerOutlineView: NSView {
     var style: ComposerOutlineStyle { didSet { if style != oldValue { needsLayout = true } } }
+    var outlineBounds: CGRect? { didSet { needsLayout = true } }
     private let line = CAShapeLayer()
+    var displayedPath: CGPath? { line.presentation()?.path ?? line.path }
 
     init(style: ComposerOutlineStyle) {
         self.style = style
@@ -257,19 +327,37 @@ final class ComposerOutlineView: NSView {
     override func layout() {
         super.layout()
         if let scale = window?.backingScaleFactor { line.contentsScale = scale } // A hand-added sublayer stays at 1x otherwise and looks blurry on Retina displays.
-        let rect = style.lineRect(inPanel: bounds)
+        let rect = style.lineRect(inPanel: outlineBounds ?? bounds)
         let radius = style.cornerRadius(for: rect)
         let color = style.color.nsColor.cgColor
         CATransaction.begin()
-        CATransaction.setDisableActions(true) // Follow the composer instantly; implicit layer animations would trail behind it.
+        CATransaction.setDisableActions(true) // Only the explicit height animation below may ease; movement and pane switches must not trail behind Codex.
         line.frame = bounds
         line.path = CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        line.shadowPath = line.path?.copy(strokingWithWidth: style.thickness.width, lineCap: .butt, lineJoin: .round, miterLimit: 0) // The known stroke avoids repeatedly deriving the glow's outline during animation.
         line.lineWidth = style.thickness.width
         line.strokeColor = color
         line.shadowColor = color
         line.shadowRadius = ComposerOutlineStyle.glowRadius
         line.shadowOpacity = style.glows ? 1 : 0
         CATransaction.commit()
+    }
+
+    func cancelTransition() { line.removeAllAnimations() }
+
+    /// Ethan's eased height change: a single non-bouncing native Bézier, retargeted from the currently visible path. — GPT-6.1 Sol
+    func animateHeight(from path: CGPath?) {
+        guard let path else { return }
+        for (key, start, end) in [("path", path, line.path),
+                                  ("shadowPath", path.copy(strokingWithWidth: style.thickness.width, lineCap: .butt, lineJoin: .round, miterLimit: 0), line.shadowPath)] {
+            if key == "shadowPath", !style.glows { continue }
+            let animation = CABasicAnimation(keyPath: key)
+            animation.fromValue = start
+            animation.toValue = end
+            animation.duration = 0.18
+            animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            line.add(animation, forKey: key)
+        }
     }
 }
 

@@ -138,12 +138,9 @@ final class PaneClickFocusController {
         AX.enqueueAction { [weak self] in
             guard let self, self.isCurrent(request) else { return }
             let app = self.application(request.pid)
-            var hit: AXUIElement?
-            let system = AXUIElementCreateSystemWide()
-            AXUIElementSetMessagingTimeout(system, 0.06)
-            let error = AXUIElementCopyElementAtPosition(system, Float(request.point.x), Float(request.point.y), &hit)
+            let hit = self.hitTest(request.point)
             let clicked = hit.flatMap { self.path($0, pid: request.pid) }
-            if attempt < 3 && (error != .success || hit == nil || clicked?.proof.isCoarseHit == true) {
+            if attempt < 3 && (hit == nil || clicked?.proof.isCoarseHit == true) {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in self?.readClick(request, attempt: attempt + 1) }
                 return
             }
@@ -239,10 +236,7 @@ final class PaneClickFocusController {
         }
         if let region = matching(initial) { return region }
         guard isCurrent(request) else { return nil }
-        var hit: AXUIElement?
-        let system = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(system, 0.06)
-        guard AXUIElementCopyElementAtPosition(system, Float(request.point.x), Float(request.point.y), &hit) == .success, let hit else { return nil }
+        guard let hit = hitTest(request.point) else { return nil }
         return matching(hit)
     }
 
@@ -367,6 +361,16 @@ final class PaneClickFocusController {
 
     // MARK: - Bounded native reads; these run only on CodexAX.queue.
 
+    /// Keep the existing z-order-aware hit test bounded without changing later outline, toolbar or window reads. — GPT-6.1 Sol
+    private func hitTest(_ point: CGPoint) -> AXUIElement? {
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.06)
+        defer { AXUIElementSetMessagingTimeout(system, 0) } // The system object changes this whole process's default. A pane click previously left unrelated reads at 60 ms indefinitely; a busy-renderer experiment reproduced the resulting false read failures. Known from the migration audit; independently measured by Claude Opus 5.5. Fixed by GPT-6.1 Sol.
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success else { return nil }
+        return hit
+    }
+
     private func application(_ pid: pid_t) -> AXUIElement {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.06)
@@ -376,6 +380,7 @@ final class PaneClickFocusController {
     private func path(_ element: AXUIElement, pid: pid_t) -> ReadPath? {
         var owner: pid_t = 0
         guard AXUIElementGetPid(element, &owner) == .success, owner == pid else { return nil }
+        AXUIElementSetMessagingTimeout(element, 0.06) // Fresh references need their own limit now that the hit test no longer leaves a process-wide limit behind.
         let window: AXUIElement? = AX.role(element) == kAXWindowRole as String ? element : AX.attribute(element, kAXWindowAttribute)
         guard let window, let windowFrame = frame(window) else { return nil }
         let deadline = ProcessInfo.processInfo.systemUptime + 0.75
@@ -405,6 +410,7 @@ final class PaneClickFocusController {
     }
 
     private func findInput(_ region: AXUIElement, frame regionFrame: CGRect) -> AXUIElement? {
+        AXUIElementSetMessagingTimeout(region, 0.06)
         let deadline = ProcessInfo.processInfo.systemUptime + 0.5
         var stack = AX.children(region).map { ($0, 1) }, count = 0
         while let (node, depth) = stack.popLast(), count < 400, ProcessInfo.processInfo.systemUptime < deadline {
@@ -417,6 +423,7 @@ final class PaneClickFocusController {
     }
 
     private func frame(_ node: AXUIElement) -> CGRect? {
+        AXUIElementSetMessagingTimeout(node, 0.06) // An app object's timeout does not apply to a newly copied window reference.
         guard let position: AXValue = AX.attribute(node, kAXPositionAttribute), let size: AXValue = AX.attribute(node, kAXSizeAttribute),
               AXValueGetType(position) == .cgPoint, AXValueGetType(size) == .cgSize else { return nil }
         var point = CGPoint.zero, dimensions = CGSize.zero
@@ -429,6 +436,7 @@ final class PaneClickFocusController {
         for _ in 0..<48 {
             guard let current = next else { return false }
             if CFEqual(current, ancestor) { return true }
+            AXUIElementSetMessagingTimeout(current, 0.06)
             next = AX.parent(current)
         }
         return false
@@ -443,7 +451,11 @@ final class PaneClickFocusController {
     private func isComposer(_ node: AXUIElement) -> Bool {
         AX.role(node) == kAXTextAreaRole as String && AX.string(node, kAXDescriptionAttribute) == "Work with Codex"
     }
-    private func focused(_ app: AXUIElement) -> AXUIElement? { AX.attribute(app, kAXFocusedUIElementAttribute) }
+    private func focused(_ app: AXUIElement) -> AXUIElement? {
+        let focused: AXUIElement? = AX.attribute(app, kAXFocusedUIElementAttribute)
+        if let focused { AXUIElementSetMessagingTimeout(focused, 0.06) }
+        return focused
+    }
     private func isFocused(_ node: AXUIElement, app: AXUIElement) -> Bool { focused(app).map { CFEqual($0, node) } ?? false }
     private func setFocused(_ node: AXUIElement) -> Bool {
         let error = AXUIElementSetAttributeValue(node, kAXFocusedAttribute as CFString, kCFBooleanTrue)

@@ -111,7 +111,12 @@ enum CodexUI {
 
     /// Extraction of existing pane lookup; keep the passive paired-composer hint.
     static func focusedSpeedInput(in window: AXUIElement) -> AXUIElement? {
-        CodexComposerFocus.focusedInput(in: window, previousComposer: Cache.windowForLocated.map { CFEqual($0, window) } == true ? Cache.located.composer : nil)
+        CodexComposerFocus.focusedInput(in: window, previousComposer: pairedComposer(in: window))
+    }
+
+    /// The model watcher's proven composer in this exact window; display callers must still check its real internal focus. — GPT-6.1 Sol
+    static func pairedComposer(in window: AXUIElement) -> AXUIElement? {
+        Cache.windowForLocated.map { CFEqual($0, window) } == true ? Cache.located.composer : nil
     }
     static func speedConversation(in window: AXUIElement) -> AXUIElement? {
         CodexComposerFocus.conversation(in: window, previousComposer: Cache.windowForLocated.map { CFEqual($0, window) } == true ? Cache.located.composer : nil)
