@@ -13,6 +13,8 @@ struct ModelBarSettingsSnapshot: Equatable {
     var hasUpdater = false
     var hasSetupInProgress = false
     var opensAtLogin = false
+    var focusesInputOnChatClick = false
+    var hasPaneClickFocus = false
 }
 
 /// Settings actions deliberately exclude model selection, speed changes, draft editing and Send. — GPT-6.1 Sol
@@ -21,7 +23,7 @@ enum ModelBarSettingsAction: Equatable {
     case refreshModels, setupClaude, setupGemini
     case showOutline(Bool), outlineColor(ComposerOutlineStyle.Color)
     case outlineThickness(ComposerOutlineStyle.Thickness), outlineGlow(Bool)
-    case checkForUpdates, automaticChecks(Bool), automaticDownloads(Bool), openAtLogin(Bool)
+    case checkForUpdates, automaticChecks(Bool), automaticDownloads(Bool), openAtLogin(Bool), focusInputOnChatClick(Bool)
 }
 
 /// One observable reading feeds the window; menu edits and catalogue refreshes publish the same owners' new values. — GPT-6.1 Sol
@@ -138,6 +140,8 @@ private struct ModelBarSettingsView: View {
         Group {
             SwiftUI.Section {
                 Toggle("Open at login", isOn: binding(\.opensAtLogin, action: ModelBarSettingsAction.openAtLogin))
+                Toggle("Click chat to focus its composer", isOn: binding(\.focusesInputOnChatClick, action: ModelBarSettingsAction.focusInputOnChatClick))
+                    .disabled(!settings.snapshot.hasPaneClickFocus) // Off while the old helper or another Model Bar copy owns Codex focus.
             }
             SwiftUI.Section("Updates") {
                 Toggle("Check for updates automatically", isOn: binding(\.checksAutomatically, action: ModelBarSettingsAction.automaticChecks))

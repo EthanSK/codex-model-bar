@@ -575,6 +575,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         menu.addItem(gemini)
         menu.addItem(.separator())
         menu.addItem(composerOutline.menuItem())
+        let clickFocus = NSMenuItem(title: "Click chat to focus its composer", action: #selector(togglePaneClickFocus), keyEquivalent: "")
+        clickFocus.target = self
+        clickFocus.state = paneClickFocus.isEnabled ? .on : .off
+        menu.addItem(clickFocus)
 
         menu.addItem(.separator())
         let check = NSMenuItem(title: "Check for updates…", action: #selector(checkForUpdates), keyEquivalent: "")
@@ -706,6 +710,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         case #selector(setupClaude): return !hasClaudeSetupInProgress
         case #selector(checkForUpdates): return updater?.canCheck ?? false
         case #selector(toggleUpdateDownloads): return updater?.automaticChecks == true
+        case #selector(togglePaneClickFocus): return paneClickFocus.ownsCodexFocus
         default: return true
         }
     }
@@ -717,6 +722,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     @objc private func toggleUpdateDownloads() {
         guard let updater else { return }
         updater.automaticDownloads.toggle()
+        refreshSettings()
+    }
+
+    @objc private func togglePaneClickFocus() {
+        paneClickFocus.setEnabled(!paneClickFocus.isEnabled)
         refreshSettings()
     }
 
@@ -749,7 +759,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
             outline: composerOutline.style, checksAutomatically: updater?.automaticChecks ?? false,
             downloadsAutomatically: updater?.automaticDownloads ?? false, canCheckForUpdates: updater?.canCheck ?? false,
             hasUpdater: updater != nil, hasSetupInProgress: hasClaudeSetupInProgress,
-            opensAtLogin: SMAppService.mainApp.status == .enabled)
+            opensAtLogin: SMAppService.mainApp.status == .enabled, focusesInputOnChatClick: paneClickFocus.isEnabled,
+            hasPaneClickFocus: paneClickFocus.ownsCodexFocus)
     }
 
     /// Both entry points change their existing owner, then read back the confirmed value. — GPT-6.1 Sol
@@ -767,6 +778,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         case let .automaticChecks(enabled): updater?.automaticChecks = enabled
         case let .automaticDownloads(enabled): updater?.automaticDownloads = enabled
         case let .openAtLogin(enabled): try setLoginItem(enabled)
+        case let .focusInputOnChatClick(enabled): paneClickFocus.setEnabled(enabled)
         }
     }
 

@@ -74,14 +74,30 @@ final class PaneClickFocusTests: XCTestCase {
         XCTAssertNil(PaneClickFocus.plan(click: body(main, pane: "main"), focus: focus, point: CGPoint(x: 300, y: 300)))
     }
 
+    /// pane_model.py classify/usable_path and test_ax_reader.py: an unusable click read (an ancestor cycle) never plans, while the later fresh lookup keeps its allowance because the click already proved that Conversation. — Claude Opus 5.5
+    func testUnusableClickReadNeverPlansButFreshLookupKeepsItsAllowance() throws {
+        var click = body(side, pane: "side")
+        click.isStable = false
+        XCTAssertNil(PaneClickFocus.plan(click: click, focus: editor(main, pane: "main"), point: CGPoint(x: 800, y: 300)))
+        let plan = try XCTUnwrap(PaneClickFocus.plan(click: body(side, pane: "side"), focus: editor(main, pane: "main"), point: CGPoint(x: 800, y: 300)))
+        var fresh = body(side, pane: "side")
+        fresh.isStable = false
+        XCTAssertEqual(fresh.conversationIndex(matching: plan, window: 1), 1)
+    }
+
     func testCoarseHitNeedsFreshFocusedConversationContainingThePoint() {
         let click = PaneClickFocus.Path(nodes: [.init(role: "AXWindow", frame: window)], window: 1, windowFrame: window)
         var focus = body(main, pane: "main")
         focus.nodes.removeFirst()
         focus.nodes[0].isEditable = false
+        focus.nodes[0].isFocused = true
         XCTAssertTrue(PaneClickFocus.plan(click: click, focus: focus, point: CGPoint(x: 300, y: 300))?.usesFocusedConversation == true)
         XCTAssertNil(PaneClickFocus.plan(click: click, focus: focus, point: CGPoint(x: 800, y: 300)))
         XCTAssertNil(PaneClickFocus.plan(click: click, focus: editor(main, pane: "main"), point: CGPoint(x: 300, y: 300)))
+        for unprovenFocus: Bool? in [false, nil] {
+            focus.nodes[0].isFocused = unprovenFocus
+            XCTAssertNil(PaneClickFocus.plan(click: click, focus: focus, point: CGPoint(x: 300, y: 300)))
+        }
     }
 
     func testUnknownSidePanelNeverUsesGeometryToGuess() {
@@ -247,7 +263,7 @@ final class PaneClickFocusTests: XCTestCase {
 
     private func editor(_ frame: CGRect, pane: String) -> PaneClickFocus.Path {
         var path = body(frame, pane: pane)
-        path.nodes[0] = .init(role: "AXTextArea", frame: CGRect(x: frame.minX + 20, y: 800, width: frame.width - 40, height: 70), isEditable: true)
+        path.nodes[0] = .init(role: "AXTextArea", frame: CGRect(x: frame.minX + 20, y: 800, width: frame.width - 40, height: 70), isEditable: true, isFocused: true)
         return path
     }
 }

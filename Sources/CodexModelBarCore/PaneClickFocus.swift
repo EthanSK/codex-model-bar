@@ -88,13 +88,15 @@ public enum PaneClickFocus {
         public var isConversation: Bool
         public var isMainContent: Bool
         public var isEditable: Bool?
+        public var isFocused: Bool?
 
         public init(role: String, subrole: String = "", identifier: String = "", domIdentifier: String = "",
                     frame: CGRect? = nil, isConversation: Bool = false, isMainContent: Bool = false,
-                    isEditable: Bool? = nil) {
+                    isEditable: Bool? = nil, isFocused: Bool? = nil) {
             self.role = role; self.subrole = subrole; self.identifier = identifier
             self.domIdentifier = domIdentifier; self.frame = frame
             self.isConversation = isConversation; self.isMainContent = isMainContent; self.isEditable = isEditable
+            self.isFocused = isFocused
         }
     }
 
@@ -152,12 +154,12 @@ public enum PaneClickFocus {
         if let pane = click.pane,
            let index = click.nodes.firstIndex(where: \.isConversation), let frame = click.nodes[index].frame,
            isInside(frame, outer: focus.windowFrame), frame.contains(point),
-           !(pane == focus.pane && leaf.isEditable == true && leaf.frame?.contains(point) == true),
+           !(pane == focus.pane && leaf.isFocused == true && leaf.isEditable == true && leaf.frame?.contains(point) == true),
            !click.nodes[..<index].contains(where: { controlRoles.contains($0.role) }) {
             return Plan(pane: pane, frame: frame, usesFocusedConversation: false)
         }
         // Chromium's coarse cache may borrow only the freshly focused Conversation containing this exact click, never an old composer.
-        if click.isCoarseHit, leaf.isEditable == false, leaf.isConversation,
+        if click.isCoarseHit, leaf.isFocused == true, leaf.isEditable == false, leaf.isConversation,
            let pane = focus.pane, let frame = leaf.frame, isInside(frame, outer: focus.windowFrame), frame.contains(point) {
             return Plan(pane: pane, frame: frame, usesFocusedConversation: true)
         }

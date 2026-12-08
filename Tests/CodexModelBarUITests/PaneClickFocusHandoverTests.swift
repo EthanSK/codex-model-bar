@@ -49,4 +49,19 @@ final class PaneClickFocusHandoverTests: XCTestCase {
         defaults.set(true, forKey: "focusInputOnChatClick")
         XCTAssertTrue(PaneClickFocusController.importedPreference(in: defaults, home: home))
     }
+
+    /// test_helper_runtime.py InstanceTests: a second copy cannot become another writer until the owner closes, and the lock file outlives that. — Claude Opus 5.5
+    func testSecondCopyCannotBecomeAnotherCodexFocusWriter() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        var owner = PaneClickFocusController.writerLock(home: home)
+        XCTAssertNotNil(owner)
+        XCTAssertNil(PaneClickFocusController.writerLock(home: home)) // flock conflicts between separate opens, even inside one process.
+        let file = home.appendingPathComponent("Library/Application Support/Codex Model Bar/pane-focus.lock")
+        let inode = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: file.path)[.systemFileNumber] as? Int)
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int, 0o600)
+        owner = nil
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: file.path)[.systemFileNumber] as? Int, inode)
+        XCTAssertNotNil(PaneClickFocusController.writerLock(home: home))
+    }
 }

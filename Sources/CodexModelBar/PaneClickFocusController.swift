@@ -55,6 +55,9 @@ final class PaneClickFocusController {
     private var flow = PaneClickFocus.FlowActivity()
     private var flowEpoch: UInt { flow.epoch }
     private var remembered: Target? // AX.queue owns this exact input reference; no text, rectangles learned from clicks, or disk history.
+    private var writerLock: FileHandle? // The old helper's SingleInstance lock (helper_runtime.py 174–193), held for this process's life so a second Model Bar copy never becomes another Codex focus writer. macOS releases it on exit or crash. — Claude Opus 5.5
+    private(set) var isEnabled = false // Ethan's existing on/off choice; off pauses only Codex reads, writes and the tap (inspector.py toggleFocus_ 1099–1103). — Claude Opus 5.5
+    var ownsCodexFocus: Bool { writerLock != nil } // Only the owner may show or change the choice: a held copy writing it would consume the one-time import before ownership transfers.
 
     deinit { healthTimer?.invalidate() } // The run loop retains its timer; releasing a controller must stop its otherwise idle health callback too.
 
@@ -65,10 +68,12 @@ final class PaneClickFocusController {
             Log.info("pane-focus startup=held reason=legacy-helper-owns-codex")
             return // The old LaunchAgent is switched to --no-codex-focus before this app is restarted for the handover.
         }
-        guard Self.importedPreference(in: .standard) else {
-            Log.info("pane-focus startup=held reason=preserved-user-opt-out")
-            return
+        guard let lock = Self.writerLock() else {
+            Log.info("pane-focus startup=held reason=writer-lock-held-or-unavailable")
+            return // Like the old second instance, this copy stays out of Codex focus; it never quits or signals the owner.
         }
+        writerLock = lock
+        isEnabled = Self.importedPreference(in: .standard) // Still imported only here, after both ownership checks.
         let center = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.didDeactivateApplicationNotification,
                      NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didWakeNotification,
@@ -79,24 +84,46 @@ final class PaneClickFocusController {
             flowObservers.append(DistributedNotificationCenter.default().addObserver(forName: Notification.Name(name), object: nil,
                                                                                      queue: .main) { [weak self] in self?.flowChanged($0) })
         }
-        rearmMonitor(reason: "startup")
-        let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in self?.healthTick() } // The old helper's 5 s health timer, in common modes (inspector.py 392–394).
-        RunLoop.main.add(timer, forMode: .common)
-        healthTimer = timer
-        Log.info("pane-focus startup=enabled owner=model-bar")
+        if isEnabled { arm(reason: "startup") }
+        Log.info("pane-focus startup=\(isEnabled ? "enabled" : "off") owner=model-bar")
     }
 
     func stop() {
         precondition(Thread.isMainThread)
-        revision &+= 1
-        healthTimer?.invalidate()
-        healthTimer = nil
-        mouseTap?.close()
-        mouseTap = nil
+        disarm()
         workspaceObservers.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
         workspaceObservers.removeAll()
         flowObservers.forEach(DistributedNotificationCenter.default().removeObserver)
         flowObservers.removeAll()
+        isEnabled = false
+        writerLock = nil // Closing the descriptor releases the lock, so a later start() can take it again.
+    }
+
+    /// The Settings and menu on/off control (inspector.py toggleFocus_ 1099–1103): saves the one existing choice and cancels in-flight click and app-return work. Off closes the tap and its health timer but keeps the Flow subscriptions, so Flow state is current when turned back on. — Claude Opus 5.5
+    func setEnabled(_ enabled: Bool) {
+        precondition(Thread.isMainThread)
+        guard ownsCodexFocus, enabled != isEnabled else { return }
+        isEnabled = enabled // Before the save: the save's defaults notification refreshes Settings, which reads this.
+        UserDefaults.standard.set(enabled, forKey: Self.preferenceKey)
+        if enabled { arm(reason: "turned-on") } else { disarm() }
+        Log.info("pane-focus enabled=\(enabled)")
+    }
+
+    private func arm(reason: String) {
+        rearmMonitor(reason: reason)
+        let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in self?.healthTick() } // The old helper's 5 s health timer, in common modes (inspector.py 392–394).
+        RunLoop.main.add(timer, forMode: .common)
+        healthTimer = timer
+    }
+
+    /// Cancels captured click and app-return work and stops listening; the workspace and Flow observers stay. — Claude Opus 5.5
+    private func disarm() {
+        revision &+= 1
+        mouseDown = nil
+        healthTimer?.invalidate()
+        healthTimer = nil
+        mouseTap?.close()
+        mouseTap = nil
         AX.queue.async { [weak self] in self?.remembered = nil }
     }
 
@@ -155,7 +182,8 @@ final class PaneClickFocusController {
     private func isCurrent(_ request: Request) -> Bool {
         let check = {
             let reason: String?
-            if self.revision != request.revision { reason = "newer-click-or-app-event" }
+            if !self.isEnabled { reason = "turned-off" }
+            else if self.revision != request.revision { reason = "newer-click-or-app-event" }
             else if Self.keyCount != request.keys { reason = "newer-key" }
             else if request.highlight && !self.flow.permitsHighlight(capturedStopRevision: request.flowStopRevision) { reason = "flow-state-changed-after-admission" }
             else if NSWorkspace.shared.frontmostApplication?.processIdentifier != request.pid { reason = "foreground-changed" }
@@ -175,17 +203,20 @@ final class PaneClickFocusController {
         AX.enqueueAction { [weak self] in
             guard let self, self.isCurrent(request) else { return }
             let app = self.application(request.pid)
+            let clickStarted = ProcessInfo.processInfo.systemUptime // Each sample's 0.75 s budget includes its own hit test or focus lookup (inspector.py 209–231).
             let hit = self.hitTest(request.point)
-            let clicked = hit.flatMap { self.path($0, pid: request.pid) }
+            let clicked = hit.flatMap { self.path($0, pid: request.pid, started: clickStarted) }
             if attempt < 3 && (hit == nil || clicked?.proof.isCoarseHit == true) {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in self?.readClick(request, attempt: attempt + 1) }
                 return
             }
-            guard let clicked, let focused = self.focused(app), let focus = self.path(focused, pid: request.pid) else {
+            let focusStarted = ProcessInfo.processInfo.systemUptime
+            guard let clicked, let focused: AXUIElement = self.read(app, kAXFocusedUIElementAttribute, until: focusStarted + 0.75),
+                  let focus = self.path(focused, pid: request.pid, focusedIn: app, started: focusStarted) else {
                 self.traceSkip("initial-ax-read-unavailable", request: request); return
             }
-            guard self.isFocused(focused, app: app), CFEqual(clicked.window, focus.window) else {
-                self.traceSkip("initial-focus-or-window-changed", request: request); return
+            guard focus.proof.isStable, CFEqual(clicked.window, focus.window) else { // The focus sample's own final recheck replaces the separate same-focus read here.
+                self.traceSkip("initial-focus-unusable-or-window-changed", request: request); return
             }
             guard let plan = PaneClickFocus.plan(click: clicked.proof, focus: focus.proof, point: request.point) else {
                 self.traceSkip("unproven-chat-hit click-pane=\(clicked.proof.pane ?? "unknown") focus-pane=\(focus.proof.pane ?? "unknown")", request: request); return
@@ -341,6 +372,7 @@ final class PaneClickFocusController {
             flow.reset()
             return
         }
+        guard isEnabled else { return } // Off pauses only Codex work: no rearm, departure memory or return. The Flow reset above stays current.
         if [NSWorkspace.didWakeNotification, NSWorkspace.sessionDidBecomeActiveNotification].contains(notification.name)
             || (notification.name == NSWorkspace.didLaunchApplicationNotification && app?.bundleIdentifier == AppInfo.codexBundleID) {
             rearmMonitor(reason: notification.name == NSWorkspace.didLaunchApplicationNotification ? "codex-launched"
@@ -360,13 +392,21 @@ final class PaneClickFocusController {
         }
     }
 
+    /// pane_focuser.py remember 54–78: a usable, focus-stable departure sample whose leaf has real editable evidence, then a fresh same-input, same-window composer recheck. — Claude Opus 5.5
     private func remember(pid: pid_t) {
         remembered = nil
+        let app = application(pid), started = ProcessInfo.processInfo.systemUptime
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier != pid,
-              let input = focused(application(pid)), isComposer(input),
-              let path = path(input, pid: pid), let pane = path.proof.pane,
-              let index = path.proof.nodes.firstIndex(where: \.isConversation), let frame = path.proof.nodes[index].frame,
-              isFocused(input, app: application(pid)), NSWorkspace.shared.frontmostApplication?.processIdentifier != pid else { return }
+              let input: AXUIElement = read(app, kAXFocusedUIElementAttribute, until: started + 0.75),
+              let path = path(input, pid: pid, focusedIn: app, started: started), path.proof.isStable,
+              path.proof.nodes.first?.isEditable == true, let pane = path.proof.pane,
+              let index = path.proof.nodes.firstIndex(where: \.isConversation), let frame = path.proof.nodes[index].frame else { return }
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.1 // The original remember() recheck shares one 100 ms budget; separate 60 ms reads could outlive it. — GPT-6.1 Sol
+        guard let current: AXUIElement = read(app, kAXFocusedUIElementAttribute, until: deadline), CFEqual(current, input),
+              NSWorkspace.shared.frontmostApplication?.processIdentifier != pid,
+              let window: AXUIElement = read(input, kAXWindowAttribute, until: deadline), CFEqual(window, path.window),
+              read(input, kAXRoleAttribute, until: deadline) == kAXTextAreaRole as String,
+              read(input, kAXDescriptionAttribute, until: deadline) == "Work with Codex" else { return }
         remembered = Target(input: input, conversation: path.elements[index], frame: frame, window: path.window, pid: pid, pane: pane)
     }
 
@@ -421,36 +461,68 @@ final class PaneClickFocusController {
         return app
     }
 
-    private func path(_ element: AXUIElement, pid: pid_t) -> ReadPath? {
+    /// The old helper's bounded ancestor sample (inspector.py AXReader.sample 208–300). Every read shares the 0.75 s budget through `read`. A cycle makes the path unusable. A spent budget, missing parent or the 48-node limit leaves a partial path, which stays usable because its window is known (pane_model.py usable_path 71–76). With `focusedIn` it is the focus sample: only its leaf gets editable evidence, and the app's focus is rechecked in the reserved last 100 ms. `freshConversation` deliberately ignores `isStable`, because the click already proved that Conversation. — Claude Opus 5.5
+    private func path(_ element: AXUIElement, pid: pid_t, focusedIn app: AXUIElement? = nil,
+                      started: TimeInterval = ProcessInfo.processInfo.systemUptime) -> ReadPath? {
         var owner: pid_t = 0
         guard AXUIElementGetPid(element, &owner) == .success, owner == pid else { return nil }
-        AXUIElementSetMessagingTimeout(element, 0.06) // Fresh references need their own limit now that the hit test no longer leaves a process-wide limit behind.
-        let window: AXUIElement? = AX.role(element) == kAXWindowRole as String ? element : AX.attribute(element, kAXWindowAttribute)
-        guard let window, let windowFrame = frame(window) else { return nil }
-        let deadline = ProcessInfo.processInfo.systemUptime + 0.75
+        let deadline = started + 0.75
+        var window: AXUIElement? = read(element, kAXWindowAttribute, until: deadline) // AXWindow first, as the old reader (inspector.py 244–249); a window hit has none, so the role check below is read only then.
+            ?? (read(element, kAXRoleAttribute, until: deadline) == kAXWindowRole as String ? element : nil)
+        var windowFrame = window.flatMap { frame($0, until: deadline) }
         var elements: [AXUIElement] = [], evidence: [PaneClickFocus.Node] = []
-        var next: AXUIElement? = element, sawConversation = false
+        var next: AXUIElement? = element, sawConversation = false, isStable = true
         for _ in 0..<48 {
-            guard let node = next, ProcessInfo.processInfo.systemUptime < deadline,
-                  !elements.contains(where: { CFEqual($0, node) }) else { break }
-            AXUIElementSetMessagingTimeout(node, 0.06)
-            let role = AX.role(node), subrole = AX.string(node, kAXSubroleAttribute)
-            let conversation = isConversation(node)
+            guard let node = next, ProcessInfo.processInfo.systemUptime < deadline else { break } // Partial evidence, not a failure (pane_model.py PARTIAL_READ_ERRORS).
+            guard !elements.contains(where: { CFEqual($0, node) }) else { isStable = false; break } // "Ancestor cycle" is fatal, never partial evidence (inspector.py 255–258).
+            let role: String = read(node, kAXRoleAttribute, until: deadline) ?? ""
+            let subrole: String = read(node, kAXSubroleAttribute, until: deadline) ?? ""
+            let conversation = subrole == "AXLandmarkRegion" && read(node, kAXDescriptionAttribute, until: deadline) == "Conversation" // A description is read only for a landmark region (inspector.py 263–266).
             sawConversation = sawConversation || conversation
-            let editable: Bool?
-            if ["AXTextArea", "AXTextField", "AXComboBox"].contains(role) { editable = true }
-            else { editable = AX.attribute(node, "AXEditable") ?? false }
-            let classes: [String] = sawConversation && role == "AXGroup" ? AX.attribute(node, "AXDOMClassList") ?? [] : []
+            let editable: Bool? = app != nil && elements.isEmpty ? self.editable(node, role: role, until: deadline) : nil // Only the focus leaf carries editable evidence (inspector.py 270–271); no plan reads any other node's.
+            let classes: [String] = sawConversation && role == "AXGroup" ? read(node, "AXDOMClassList", until: deadline) ?? [] : []
             elements.append(node)
-            evidence.append(PaneClickFocus.Node(role: role, subrole: subrole, identifier: sawConversation ? AX.string(node, kAXIdentifierAttribute) : "",
-                                               domIdentifier: sawConversation ? AX.string(node, "AXDOMIdentifier") : "", frame: elements.count == 1 || conversation ? frame(node) : nil,
+            evidence.append(PaneClickFocus.Node(role: role, subrole: subrole, identifier: sawConversation ? read(node, kAXIdentifierAttribute, until: deadline) ?? "" : "",
+                                               domIdentifier: sawConversation ? read(node, "AXDOMIdentifier", until: deadline) ?? "" : "",
+                                               frame: elements.count == 1 || conversation ? frame(node, until: deadline) : nil,
                                                isConversation: conversation, isMainContent: classes.contains("@container/app-shell-main-content"),
-                                               isEditable: editable))
-            if role == kAXWindowRole as String { break }
-            next = AX.parent(node)
+                                               isEditable: editable,
+                                               isFocused: app != nil && elements.count == 1 ? read(node, kAXFocusedAttribute, until: deadline) : nil)) // The old reader needs the leaf's own focus proof before a coarse hit may borrow its Conversation. — GPT-6.1 Sol
+            if role == kAXWindowRole as String {
+                if window == nil { window = node; windowFrame = frame(node, until: deadline) } // An unreadable leaf AXWindow may still be recovered from its actual window ancestor, as in the original reader. — GPT-6.1 Sol
+                break
+            }
+            next = read(node, kAXParentAttribute, until: deadline)
         }
+        if let app { // The focus recheck keeps its reserved 100 ms even after the walk spent its budget (inspector.py 209–213, 289–296).
+            let check: AXUIElement? = read(app, kAXFocusedUIElementAttribute, until: started + 0.85)
+            isStable = isStable && check.map { CFEqual($0, element) } == true
+        }
+        guard let window, let windowFrame else { return nil }
         return ReadPath(elements: elements, window: window,
-                        proof: PaneClickFocus.Path(nodes: evidence, window: CFHash(window), windowFrame: windowFrame))
+                        proof: PaneClickFocus.Path(nodes: evidence, window: CFHash(window), windowFrame: windowFrame, isStable: isStable && !evidence.isEmpty))
+    }
+
+    /// One budgeted attribute read, as AXReader.copy (inspector.py 120–133): min(40 ms, time left), and no read once the budget is spent. Each fresh reference gets its own limit, since the hit test no longer leaves a process-wide one behind. — Claude Opus 5.5
+    private func read<T>(_ node: AXUIElement, _ name: String, until deadline: TimeInterval) -> T? {
+        let remaining = deadline - ProcessInfo.processInfo.systemUptime
+        guard remaining > 0 else { return nil }
+        AXUIElementSetMessagingTimeout(node, Float(min(0.04, remaining)))
+        return AX.attribute(node, name)
+    }
+
+    /// AXReader.editable (inspector.py 144–158): a text role's own AXEditable, else settable selected text or value. Unreadable means unknown, never proof; no draft text is read. — Claude Opus 5.5
+    private func editable(_ node: AXUIElement, role: String, until deadline: TimeInterval) -> Bool? {
+        guard ["AXTextArea", "AXTextField", "AXComboBox"].contains(role) else { return false }
+        if let declared: Bool = read(node, "AXEditable", until: deadline) { return declared }
+        for name in [kAXSelectedTextAttribute, kAXValueAttribute] {
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            guard remaining > 0 else { break }
+            AXUIElementSetMessagingTimeout(node, Float(min(0.04, max(0.001, remaining))))
+            var settable = DarwinBoolean(false)
+            if AXUIElementIsAttributeSettable(node, name as CFString, &settable) == .success, settable.boolValue { return true }
+        }
+        return nil
     }
 
     private func findInput(_ region: AXUIElement, frame regionFrame: CGRect) -> AXUIElement? {
@@ -466,9 +538,13 @@ final class PaneClickFocusController {
         return nil
     }
 
-    private func frame(_ node: AXUIElement) -> CGRect? {
-        AXUIElementSetMessagingTimeout(node, 0.06) // An app object's timeout does not apply to a newly copied window reference.
-        guard let position: AXValue = AX.attribute(node, kAXPositionAttribute), let size: AXValue = AX.attribute(node, kAXSizeAttribute),
+    private func frame(_ node: AXUIElement, until deadline: TimeInterval? = nil) -> CGRect? {
+        if deadline == nil { AXUIElementSetMessagingTimeout(node, 0.06) } // An app object's timeout does not apply to a newly copied window reference.
+        func value(_ name: String) -> AXValue? {
+            guard let deadline else { return AX.attribute(node, name) }
+            return read(node, name, until: deadline) // A path's frame shares its budget, as AXReader.rect does (inspector.py 194–204).
+        }
+        guard let position = value(kAXPositionAttribute), let size = value(kAXSizeAttribute),
               AXValueGetType(position) == .cgPoint, AXValueGetType(size) == .cgSize else { return nil }
         var point = CGPoint.zero, dimensions = CGSize.zero
         guard AXValueGetValue(position, .cgPoint, &point), AXValueGetValue(size, .cgSize, &dimensions) else { return nil }
@@ -543,12 +619,24 @@ final class PaneClickFocusController {
 
     /// Import the old choice once after ownership transfers; later changes to Claude's helper settings must not control Model Bar. — GPT-6.1 Sol
     static func importedPreference(in defaults: UserDefaults, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Bool {
-        let key = "focusInputOnChatClick"
-        if let saved = defaults.object(forKey: key) as? Bool { return saved }
+        if let saved = defaults.object(forKey: preferenceKey) as? Bool { return saved }
         let enabled = legacyPreferenceAllowsFocus(home: home)
-        defaults.set(enabled, forKey: key)
+        defaults.set(enabled, forKey: preferenceKey)
         return enabled
     }
+
+    /// One Codex focus writer per user, like the old helper's SingleInstance (helper_runtime.py 174–193): an exclusive, non-blocking flock in Model Bar's own Application Support folder. The OS releases it when the returned handle closes or the process exits; failing to get it never touches the owner. — Claude Opus 5.5
+    static func writerLock(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> FileHandle? {
+        let folder = home.appendingPathComponent("Library/Application Support/Codex Model Bar", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let descriptor = open(folder.appendingPathComponent("pane-focus.lock").path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else { return nil }
+        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else { close(descriptor); return nil }
+        fchmod(descriptor, 0o600) // As the old lock: owner-only even if an earlier file had wider permissions.
+        return FileHandle(fileDescriptor: descriptor, closeOnDealloc: true) // The file itself stays, like the old lock inode; only the lock ends.
+    }
+
+    private static let preferenceKey = "focusInputOnChatClick"
 
     private static var keyCount: UInt32 { CGEventSource.counterForEventType(.combinedSessionState, eventType: .keyDown) }
     private static let flowNames = ["com.ethansk.voiceink.typingBoxKeyboardReturnOn", "com.ethansk.voiceink.typingBoxKeyboardReturnOff",
