@@ -99,6 +99,8 @@ final class ComposerOutlineTests: XCTestCase {
     }
 
     func testPaintedBoxFitKeepsUnknownContainersAndTextAreaFallbackUnchanged() {
+        XCTAssertTrue(ComposerOutline.isKnownComposerContainer(["ComposerLayoutBody-newHash"]))
+        XCTAssertFalse(ComposerOutline.isKnownComposerContainer(["QuestionCard", "ComposerLayoutBody"]))
         let input = CGRect(x: 1360, y: 1200, width: 713, height: 45)
         let box = CGRect(x: 1347, y: 1184, width: 739, height: 109) // Native before capture, Codex 26.1201.41126.
         let classes = ["ComposerLayoutBody-uBBf1A", "ClippedBody-DZpZgs"]

@@ -215,14 +215,21 @@ final class ComposerOutline: NSObject {
         let focusError = AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute as CFString, &focusedValue)
         let focused = focusedValue.flatMap { CFGetTypeID($0) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil }
         let input: AXUIElement?
+        var hasContainerProof = false
         if let trackedInput, let focused, CFEqual(trackedInput, focused) {
             input = trackedInput // Already identified as a composer when first outlined.
         } else {
+            if let focused, AX.role(focused) == kAXTextAreaRole as String, let parent = AX.parent(focused) {
+                let classes: [String] = AX.attribute(parent, "AXDOMClassList") ?? []
+                hasContainerProof = isKnownComposerContainer(classes)
+            }
             input = AX.focusedWindow(pid: pid).flatMap {
-                CodexComposerFocus.focusedInput(in: $0, previousComposer: trackedInput) ?? CodexUI.pairedComposer(in: $0) // A new chat can expose group/page focus while its composer still has AXFocused=true. The model watcher already proves which field is the same-window composer; the internal-focus check below accepts that real focus without loosening the action handlers. Found and fixed by GPT-6.1 Sol; native missing-outline reproduction by Claude Opus 5.5.
+                if hasContainerProof, let focused,
+                   let input = CodexComposerFocus.focusedInput(in: $0, containerProvenComposer: focused) { return input } // The measured component identifies a first-open input before its model button mounts. Reciprocal window/embedded-page and internal-focus checks remain. Model-control delay found by Claude Opus 5.5. Fixed by GPT-6.1 Sol.
+                return CodexComposerFocus.focusedInput(in: $0, previousComposer: trackedInput) ?? CodexUI.pairedComposer(in: $0) // The paired candidate also covers group/page focus; the action resolver keeps its original API and strict behaviour.
             }
         }
-        guard let input else { return .missing("no-input app-focus-error=\(focusError.rawValue) role=\(focused.map(AX.role) ?? "none")") }
+        guard let input else { return .missing("no-input app-focus-error=\(focusError.rawValue) role=\(focused.map(AX.role) ?? "none") container-proof=\(hasContainerProof)") }
         guard CodexComposerFocus.hasInternalFocus(input, pid: pid) else { // Display only: Agent Flow Primary captures no recipient and returns the keyboard to this real Codex input. Never guess the last pane or loosen the action handlers' `hasFocus` check (Ethan, Codex chat 01a250e2-0e71-7581-9664-340fb0c2b7e3).
             return .missing("not-internal-focus app-focus-error=\(focusError.rawValue) role=\(focused.map(AX.role) ?? "none") input-focused=\(AX.isFocused(input))")
         }
@@ -237,9 +244,14 @@ final class ComposerOutline: NSObject {
     static func visibleComposerBounds(inputBounds: CGRect, parentBounds: CGRect?, parentClasses: [String]) -> CGRect {
         guard let parentBounds, parentBounds.contains(inputBounds) else { return inputBounds }
         // Ethan's "slight gap": native edge pixels on Codex 26.1201.41126 put this layout body's paint one point inside its AX frame. Apply that fit only to the measured component, matching the CSS-module base name rather than its changing hash; never shrink a bare text area or an unknown replacement container. The outline path and radius then follow this painted box. — GPT-6.1 Sol
-        guard parentClasses.contains(where: { $0.hasPrefix("ComposerLayoutBody-") }) else { return parentBounds }
+        guard isKnownComposerContainer(parentClasses) else { return parentBounds }
         let paintedBounds = parentBounds.insetBy(dx: 1, dy: 1)
         return paintedBounds.contains(inputBounds) ? paintedBounds : parentBounds
+    }
+
+    /// The same measured Codex component identifies its paint and its input before model metadata is ready. — GPT-6.1 Sol
+    static func isKnownComposerContainer(_ classes: [String]) -> Bool {
+        classes.contains { $0.hasPrefix("ComposerLayoutBody-") }
     }
 }
 

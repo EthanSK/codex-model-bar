@@ -42,6 +42,15 @@ public enum CodexComposerFocus {
         return inputLocator.regionlessInput(pairedComposer, in: window, focused: focused)
     }
 
+    /// Display-only lookup before model controls mount; the caller supplies this exact input's measured native composer-container proof. Existing action lookup is unchanged. — GPT-6.1 Sol
+    public static func focusedInput(in window: AXUIElement, containerProvenComposer: AXUIElement) -> AXUIElement? {
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(window, &pid) == .success,
+              let focused: AXUIElement = CodexAX.attribute(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute),
+              CFEqual(focused, containerProvenComposer) else { return nil } // A focus change must not transfer the component proof to another field.
+        return inputLocator.focusedInput(in: window, focused: focused, hasComposerContainerProof: true)
+    }
+
     /// Capture the intended pane before activation can restore the previously used input.
     public static func conversation(in window: AXUIElement, previousComposer: AXUIElement? = nil) -> AXUIElement? {
         var pid: pid_t = 0

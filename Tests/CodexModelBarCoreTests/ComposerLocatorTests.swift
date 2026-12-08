@@ -11,9 +11,26 @@ final class ComposerLocatorTests: XCTestCase {
             isTextArea: { $0 == "input" || $0.hasSuffix("-input") }, isModelButton: { $0 == "model" },
             equals: ==, isWebArea: { $0 == "app-web" })
         XCTAssertNil(locator.focusedInput(in: "window", focused: "input"), "The Conversation-only route cannot identify a first-open regionless composer")
+        XCTAssertEqual(locator.focusedInput(in: "window", focused: "input", hasComposerContainerProof: true), "input")
         XCTAssertEqual(try XCTUnwrap(locator.locate(in: "window", focused: "input", previousComposer: nil)).composer, "input")
         XCTAssertNil(locator.locate(in: "window", focused: "question-input", previousComposer: nil))
         XCTAssertNil(locator.locate(in: "window", focused: "editor-input", previousComposer: nil))
+    }
+
+    func testContainerProofStillRejectsEmbeddedDetachedCyclicAndEarlierQuestionInputs() {
+        let nodes = ["window": ["app-web"], "app-web": ["composer", "browser-web"],
+                     "composer": ["question-input", "input"], "browser-web": ["foreign-input"],
+                     "cycle": ["cyclic-input"]]
+        var parents: [String: String] = [:]
+        for (parent, children) in nodes { for child in children { parents[child] = parent } }
+        parents["cycle"] = "cycle"
+        let locator = ComposerLocator<String>(children: { nodes[$0] ?? [] }, parent: { parents[$0] },
+            isTextArea: { $0 == "input" || $0.hasSuffix("-input") }, isModelButton: { _ in false },
+            equals: ==, isWebArea: { $0.hasSuffix("-web") })
+        XCTAssertEqual(locator.focusedInput(in: "window", focused: "input", hasComposerContainerProof: true), "input")
+        for rejected in ["foreign-input", "question-input", "detached-input", "cyclic-input"] {
+            XCTAssertNil(locator.focusedInput(in: "window", focused: rejected, hasComposerContainerProof: true), rejected)
+        }
     }
 
     func testEmbeddedBrowserTreeIsNotReadOrAcceptedAsAComposer() {

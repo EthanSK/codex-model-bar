@@ -119,18 +119,24 @@ public struct ComposerLocator<Node> {
 
     /// Accepts the exact focused input through a reciprocal path, without reading the chat transcript.
     public func focusedInput(in root: Node, focused: Node?) -> Node? {
+        focusedInput(in: root, focused: focused, hasComposerContainerProof: false)
+    }
+
+    /// A proven immediate composer container can replace the Conversation marker while retaining the same attachment and embedded-page checks. — GPT-6.1 Sol
+    public func focusedInput(in root: Node, focused: Node?, hasComposerContainerProof: Bool) -> Node? {
         guard let focused, isTextArea(focused) else { return nil }
         var node = focused
-        var foundConversation = false
+        var foundComposerContext = false
         var webAreas = 0
         for _ in 0..<40 {
-            if equals(node, root) { return foundConversation ? focused : nil }
-            foundConversation = foundConversation || isConversationRegion(node)
+            if equals(node, root) { return foundComposerContext ? focused : nil }
+            foundComposerContext = foundComposerContext || isConversationRegion(node)
+                || (hasComposerContainerProof && !equals(node, focused)) // Display-only callers can prove this exact input's immediate composer container before model controls mount. Still check later inputs inside that container, the reciprocal window path and embedded web areas. Model-control delay found by Claude Opus 5.5. Fixed by GPT-6.1 Sol.
             if isWebArea(node) { webAreas += 1 }
             guard webAreas <= 1, let ancestor = parent(node), !equals(ancestor, node) else { return nil }
             let siblings = children(ancestor)
             guard let index = siblings.firstIndex(where: { equals($0, node) }) else { return nil } // Chromium sometimes omits or flattens parents; only a complete reciprocal path can skip the existing child-tree lookup (task 01a0d315-7d5e-7be0-bc08-80626ca0729b).
-            if !foundConversation, siblings[(index + 1)...].contains(where: { sibling in
+            if !foundComposerContext, siblings[(index + 1)...].contains(where: { sibling in
                 let later = matching(in: sibling, limit: 400, maxMatches: 1, insideWebArea: true, predicate: isTextArea)
                 return !later.complete || !later.nodes.isEmpty
             }) { return nil } // An input with another input after it is a question card's answer box above the composer; posting /fast + Return there would submit it as the answer (2026-10-27 live Codex tree).
