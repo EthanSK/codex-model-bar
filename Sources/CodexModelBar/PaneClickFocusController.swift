@@ -43,8 +43,10 @@ final class PaneClickFocusController {
         let pane: String
     }
 
-    private var mouseMonitor: Any?
-    private var ownMouseMonitor: Any? // Global monitors never see Model Bar's own panels; the old session tap saw every process's presses.
+    private var mouseTap: MouseTap? // The old helper's one listen-only session tap: it sees every process's presses, Model Bar's own panels included, and reports when macOS disables it. Replaces the AppKit global+local monitor pair. — Claude Opus 5.5
+    private var healthTimer: Timer?
+    private var tapRetryAt: TimeInterval = 0
+    private var tapRetryDelay: TimeInterval = 5 // inspector.py 371 and 440–443: retry after 5 s, doubling to 60 s while the tap cannot be created.
     private var workspaceObservers: [NSObjectProtocol] = []
     private var flowObservers: [NSObjectProtocol] = []
     private var revision: UInt = 0
@@ -53,6 +55,8 @@ final class PaneClickFocusController {
     private var flow = PaneClickFocus.FlowActivity()
     private var flowEpoch: UInt { flow.epoch }
     private var remembered: Target? // AX.queue owns this exact input reference; no text, rectangles learned from clicks, or disk history.
+
+    deinit { healthTimer?.invalidate() } // The run loop retains its timer; releasing a controller must stop its otherwise idle health callback too.
 
     func start() {
         precondition(Thread.isMainThread)
@@ -75,16 +79,20 @@ final class PaneClickFocusController {
             flowObservers.append(DistributedNotificationCenter.default().addObserver(forName: Notification.Name(name), object: nil,
                                                                                      queue: .main) { [weak self] in self?.flowChanged($0) })
         }
-        rearmMonitor()
+        rearmMonitor(reason: "startup")
+        let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in self?.healthTick() } // The old helper's 5 s health timer, in common modes (inspector.py 392–394).
+        RunLoop.main.add(timer, forMode: .common)
+        healthTimer = timer
         Log.info("pane-focus startup=enabled owner=model-bar")
     }
 
     func stop() {
         precondition(Thread.isMainThread)
         revision &+= 1
-        for monitor in [mouseMonitor, ownMouseMonitor].compactMap({ $0 }) { NSEvent.removeMonitor(monitor) }
-        mouseMonitor = nil
-        ownMouseMonitor = nil
+        healthTimer?.invalidate()
+        healthTimer = nil
+        mouseTap?.close()
+        mouseTap = nil
         workspaceObservers.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
         workspaceObservers.removeAll()
         flowObservers.forEach(DistributedNotificationCenter.default().removeObserver)
@@ -92,28 +100,42 @@ final class PaneClickFocusController {
         AX.queue.async { [weak self] in self?.remembered = nil }
     }
 
-    private func rearmMonitor() {
+    /// The old helper's reconnect (inspector.py 412–447): cancel captured work, replace the one tap, and back off while creation fails. Never prompts for permission. — Claude Opus 5.5
+    private func rearmMonitor(reason: String) {
         revision &+= 1
         mouseDown = nil
-        for monitor in [mouseMonitor, ownMouseMonitor].compactMap({ $0 }) { NSEvent.removeMonitor(monitor) }
-        let mask: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseUp, .rightMouseDown, .otherMouseDown] // The old listen-only tap's exact mask (mouse_monitor.py 23–24).
-        mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
-            self?.mouseEvent(event, ownProcess: false)
+        mouseTap?.close()
+        let tap = MouseTap { [weak self] type, event in self?.mouseEvent(type, event) }
+        if tap.start() {
+            (tapRetryAt, tapRetryDelay) = (0, 5)
+        } else {
+            tapRetryAt = ProcessInfo.processInfo.systemUptime + tapRetryDelay
+            tapRetryDelay = min(60, tapRetryDelay * 2)
         }
-        ownMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
-            self?.mouseEvent(event, ownProcess: true)
-            return event // Observe only; Model Bar's own controls still receive the click.
-        }
-        Log.info("pane-focus listener=\(mouseMonitor == nil ? "unavailable" : "installed")")
+        mouseTap = tap
+        Log.info("pane-focus listener=\(tap.isOpen ? "installed" : "unavailable") reason=\(reason)")
     }
 
-    /// The one click route for both monitors. Like the old tap, any right/other press cancels pending work, and a press on Model Bar's own panel cancels without planning a Codex focus. — Claude Opus 5.5
-    private func mouseEvent(_ event: NSEvent, ownProcess: Bool) {
-        guard event.type == .leftMouseDown || event.type == .leftMouseUp else {
-            revision &+= 1 // The old tap's right/other-down cancellation (inspector.py 453–456).
+    /// The old helper's tap checks on its 5 s health tick (inspector.py 482–492). Its control-reply and Python-exception checks guarded a separate helper process and have no in-process equivalent. — Claude Opus 5.5
+    private func healthTick() {
+        if let tap = mouseTap, !tap.isOpen, ProcessInfo.processInfo.systemUptime >= tapRetryAt { rearmMonitor(reason: "mouse-listener-unavailable") }
+        if let tap = mouseTap, tap.isOpen, !tap.enabled {
+            revision &+= 1 // Clicks may have been missed while it was disabled.
+            mouseDown = nil
+            tap.enable()
+            if !tap.enabled { rearmMonitor(reason: "mouse-listener-disabled") }
+        }
+        if let tap = mouseTap, tap.isOpen, tap.clicksStalled() { rearmMonitor(reason: "mouse-clicks-stopped-arriving") }
+    }
+
+    /// The one click route (inspector.py mouse_event 450–465): tap-disabled events and right/other presses cancel pending work; left presses keep the existing click handling. — Claude Opus 5.5
+    private func mouseEvent(_ type: CGEventType, _ tapEvent: CGEvent) {
+        guard type == .leftMouseDown || type == .leftMouseUp else {
+            revision &+= 1 // The old tap's disabled and right/other-down cancellation (inspector.py 453–456).
             mouseDown = nil
             return
         }
+        guard let event = NSEvent(cgEvent: tapEvent) else { return } // inspector.py 459–461.
         guard let point = event.cgEvent?.location else { return }
         if event.type == .leftMouseDown {
             revision &+= 1
@@ -123,8 +145,7 @@ final class PaneClickFocusController {
         guard let down = mouseDown else { revision &+= 1; return }
         mouseDown = nil
         revision &+= 1
-        guard !ownProcess else { return } // The old helper's request for such a click hit a non-Codex owner and planned nothing; skip that AX read into this process.
-        guard let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == AppInfo.codexBundleID else { return }
+        guard let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == AppInfo.codexBundleID else { return } // As in the old helper, a press on Model Bar's own panel above Codex reaches the hit test below, whose owner check rejects it; a session tap has no documented own-process flag.
         let request = Request(revision: revision, keys: Self.keyCount, pid: app.processIdentifier, point: point,
                               clickCount: event.clickCount, dragPoints: hypot(point.x - down.x, point.y - down.y), flowStopRevision: nil)
         Log.info("pane-focus phase=click request=\(request.revision) highlight=\(request.highlight)")
@@ -322,7 +343,8 @@ final class PaneClickFocusController {
         }
         if [NSWorkspace.didWakeNotification, NSWorkspace.sessionDidBecomeActiveNotification].contains(notification.name)
             || (notification.name == NSWorkspace.didLaunchApplicationNotification && app?.bundleIdentifier == AppInfo.codexBundleID) {
-            rearmMonitor()
+            rearmMonitor(reason: notification.name == NSWorkspace.didLaunchApplicationNotification ? "codex-launched"
+                         : notification.name == NSWorkspace.didWakeNotification ? "wake" : "session-active")
             return
         }
         guard let app, app.bundleIdentifier == AppInfo.codexBundleID else { return }
@@ -438,7 +460,7 @@ final class PaneClickFocusController {
         while let (node, depth) = stack.popLast(), count < 400, ProcessInfo.processInfo.systemUptime < deadline {
             count += 1
             AXUIElementSetMessagingTimeout(node, 0.06)
-            if isComposer(node), let bounds = frame(node), regionFrame.contains(bounds) { return node }
+            if isComposer(node), let bounds = frame(node), PaneClickFocus.isInside(bounds, outer: regionFrame) { return node }
             if depth < 10 { stack.append(contentsOf: AX.children(node).map { ($0, depth + 1) }) }
         }
         return nil
@@ -533,4 +555,68 @@ final class PaneClickFocusController {
                                     "com.ethansk.voiceink.recordingStarted", "com.ethansk.voiceink.recordingStopped",
                                     "com.ethansk.voiceink.recordingCaptureStarted.v1", "com.ethansk.voiceink.recordingCaptureStopped.v1",
                                     "com.ethansk.voiceink.recordingStoppedPreservingPlayback"]
+
+    /// mouse_monitor.py ported: one listen-only session tap with the old mouse-only mask, owned by the main run loop. It never posts or consumes input, and a failed start stays closed for the caller's retry backoff. — Claude Opus 5.5
+    private final class MouseTap {
+        private var port: CFMachPort?
+        private var source: CFRunLoopSource?
+        private var health = PaneClickFocus.ClickHealth()
+        private let onEvent: (CGEventType, CGEvent) -> Void
+
+        init(onEvent: @escaping (CGEventType, CGEvent) -> Void) { self.onEvent = onEvent }
+        deinit { close() } // The tap holds an unretained pointer to this object, so it must never outlive it.
+
+        var isOpen: Bool { port != nil }
+        var enabled: Bool { port.map { CFMachPortIsValid($0) && CGEvent.tapIsEnabled(tap: $0) } ?? false } // A valid native port as well as the enabled flag (mouse_monitor.py 55–58).
+
+        func start() -> Bool {
+            close()
+            let mask = [CGEventType.leftMouseDown, .leftMouseUp, .rightMouseDown, .otherMouseDown]
+                .reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << CGEventMask($1.rawValue)) } // mouse_monitor.py 23–24.
+            port = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .listenOnly, eventsOfInterest: mask,
+                                     callback: { _, type, event, owner in
+                                         if let owner { Unmanaged<MouseTap>.fromOpaque(owner).takeUnretainedValue().receive(type, event) }
+                                         return Unmanaged.passUnretained(event) // Listen-only: even a disabled or error case never swallows input.
+                                     }, userInfo: Unmanaged.passUnretained(self).toOpaque())
+            guard let port else { return false } // Never prompt for permission or run a second observer.
+            source = CFMachPortCreateRunLoopSource(nil, port, 0)
+            guard let source else { close(); return false }
+            CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+            enable()
+            guard enabled else { close(); return false } // A retained failed tap would bypass the retry backoff (mouse_monitor.py 35–37).
+            return true
+        }
+
+        func enable() {
+            guard let port, CFMachPortIsValid(port) else { return }
+            CGEvent.tapEnable(tap: port, enable: true)
+            health.restart(systemCount: Self.hardwareLeftPresses)
+        }
+
+        func clicksStalled() -> Bool { enabled && health.isStalled(systemCount: Self.hardwareLeftPresses) }
+
+        func close() {
+            if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
+            if let port { CFMachPortInvalidate(port) }
+            port = nil
+            source = nil
+            health.forget()
+        }
+
+        private func receive(_ type: CGEventType, _ event: CGEvent) {
+            guard port != nil else { return } // A callback already queued for a closed tap owns no click (mouse_monitor.py 42–43).
+            switch type {
+            case .tapDisabledByTimeout, .tapDisabledByUserInput:
+                onEvent(type, event) // Cancel work that may have missed input, then re-enable.
+                enable()
+            case .leftMouseDown, .leftMouseUp, .rightMouseDown, .otherMouseDown:
+                if type == .leftMouseDown { health.receivedMouseDown() }
+                onEvent(type, event)
+            default:
+                break
+            }
+        }
+
+        private static var hardwareLeftPresses: UInt32 { CGEventSource.counterForEventType(.hidSystemState, eventType: .leftMouseDown) } // Hardware state ignores app-targeted synthetic clicks (mouse_monitor.py 79–80).
+    }
 }

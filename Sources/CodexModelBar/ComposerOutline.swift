@@ -22,7 +22,7 @@ final class ComposerOutline: NSObject {
     private var lastReadMiss: String?
 
     private enum FocusRead {
-        case found(input: AXUIElement, composerBounds: CGRect, keyboardOwnerPID: pid_t)
+        case found(input: AXUIElement, composerBounds: CGRect, keyboardOwnerPID: pid_t?)
         case missing(String)
     }
 
@@ -74,7 +74,7 @@ final class ComposerOutline: NSObject {
                             self.lastReadMiss = nil
                             if self.isOnScreen(bounds) {
                                 if self.trackedKeyboardOwnerPID != owner || previousInput.map({ CFEqual($0, input) }) != true {
-                                    Log.info("composer-outline target keyboard-owner=\(owner) codex-pid=\(pid) input-hash=\(CFHash(input)) frame=\(bounds)") // Only ownership or input changes are logged; no draft text is read.
+                                    Log.info("composer-outline target keyboard-owner=\(owner.map(String.init) ?? "unknown-native-input-focus") codex-pid=\(pid) input-hash=\(CFHash(input)) frame=\(bounds)") // Only ownership or input changes are logged; no draft text is read. An absent native property is not a fabricated Codex keyboard-owner claim.
                                 }
                                 self.trackedKeyboardOwnerPID = owner
                                 self.show(around: bounds, sameInput: previousInput.map { CFEqual($0, input) } == true)
@@ -198,23 +198,19 @@ final class ComposerOutline: NSObject {
 
     // MARK: - Accessibility read
 
-    /// The keyboard may stay in Agent Flow's typing panel while Codex remains the front app and normal paste returns to Codex's own input. Other apps never qualify. — GPT-6.1 Sol
+    /// Codex must remain frontmost. A known other keyboard owner rejects; a missing owner requires fresh input-focus proof below. Agent Flow's nonactivating typing panel remains allowed. — GPT-6.1 Sol
     static func hasOutlineKeyboardContext(codexPID: pid_t, frontmostPID: pid_t?, keyboardOwnerPID: pid_t?, agentFlowPIDs: Set<pid_t>) -> Bool {
-        guard frontmostPID == codexPID, let keyboardOwnerPID else { return false }
+        guard frontmostPID == codexPID else { return false }
+        guard let keyboardOwnerPID else { return true } // First-open Codex omits the focused-element properties even while its exact composer reports AXFocused=true (native75/77/78); the broader focused-application attempt did not fix78. Positive input proof, not a guessed previous pane, may drive this display. Actions stay strict.
         return keyboardOwnerPID == codexPID || agentFlowPIDs.contains(keyboardOwnerPID)
     }
 
     /// Codex's actual focused composer and its visible box, including its keyboard handoff to Agent Flow. Call on `AX.queue`. — Claude Opus 5.5; GPT-6.1 Sol
     private static func focusedComposer(pid: pid_t, trackedInput: AXUIElement?) -> FocusRead {
-        let keyboardOwnerPID: pid_t? = AX.keyboardOwnerPID() ?? {
-            guard let focusedApplication: AXUIElement = AX.attribute(AXUIElementCreateSystemWide(), kAXFocusedApplicationAttribute) else { return nil }
-            var focusedApplicationPID: pid_t = 0
-            return AXUIElementGetPid(focusedApplication, &focusedApplicationPID) == .success ? focusedApplicationPID : nil
-        }() // Native AXFocusedApplication identifies the keyboard app when Chromium omits the optional focused-element property. Display only; action handlers retain their stricter keyboard-owner check.
+        let keyboardOwnerPID = AX.keyboardOwnerPID()
         let agentFlowPIDs = Set(NSRunningApplication.runningApplications(withBundleIdentifier: AppInfo.agentFlowBundleID).map(\.processIdentifier))
         guard hasOutlineKeyboardContext(codexPID: pid, frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
-                                        keyboardOwnerPID: keyboardOwnerPID, agentFlowPIDs: agentFlowPIDs),
-              let keyboardOwnerPID else { return .missing("keyboard-context owner=\(keyboardOwnerPID.map(String.init) ?? "unknown")") }
+                                        keyboardOwnerPID: keyboardOwnerPID, agentFlowPIDs: agentFlowPIDs) else { return .missing("keyboard-context owner=\(keyboardOwnerPID.map(String.init) ?? "unknown")") }
         var focusedValue: CFTypeRef?
         let focusError = AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute as CFString, &focusedValue)
         let focused = focusedValue.flatMap { CFGetTypeID($0) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil }
@@ -222,6 +218,10 @@ final class ComposerOutline: NSObject {
         var hasContainerProof = false
         if let trackedInput, let focused, CFEqual(trackedInput, focused) {
             input = trackedInput // Already identified as a composer when first outlined.
+        } else if focused == nil, let trackedInput, AX.isFocused(trackedInput),
+                  let window = AX.focusedWindow(pid: pid),
+                  let inputWindow: AXUIElement = AX.attribute(trackedInput, kAXWindowAttribute), CFEqual(window, inputWindow) {
+            input = trackedInput // The same proven input still has native focus in the current window. Avoid repeating its ancestor walk every200ms merely because Chromium keeps omitting the app-level property.
         } else {
             if let focused, AX.role(focused) == kAXTextAreaRole as String, let parent = AX.parent(focused) {
                 let classes: [String] = AX.attribute(parent, "AXDOMClassList") ?? []
@@ -232,6 +232,7 @@ final class ComposerOutline: NSObject {
                     guard let candidate = CodexUI.pairedComposer(in: $0) ?? CodexUI.unpairedFocusedComposer(in: $0),
                           let parent = AX.parent(candidate),
                           CodexComposerFocus.isKnownComposerContainer(AX.attribute(parent, "AXDOMClassList") ?? []) else { return nil }
+                    hasContainerProof = true
                     return CodexComposerFocus.focusedInput(in: $0, containerProvenComposer: candidate) // A completed scan and fresh AXFocused/window path identify the real first-open input without focusing it or waiting for model controls.
                 }
                 if hasContainerProof, let focused,
@@ -242,7 +243,8 @@ final class ComposerOutline: NSObject {
         guard let input else { return .missing("no-input app-focus-error=\(focusError.rawValue) role=\(focused.map(AX.role) ?? "none") container-proof=\(hasContainerProof)") }
         let currentFocused: AXUIElement? = AX.attribute(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute)
         let flaggedWithoutAppElement = focused == nil && currentFocused == nil && AX.isFocused(input)
-        guard CodexComposerFocus.hasInternalFocus(input, pid: pid) || flaggedWithoutAppElement else { // Display only: Agent Flow Primary captures no recipient and returns the keyboard to this real Codex input. Never guess the last pane or loosen the action handlers' `hasFocus` check (Ethan, Codex chat 01a250e2-0e71-7581-9664-340fb0c2b7e3).
+        guard (CodexComposerFocus.hasInternalFocus(input, pid: pid) || flaggedWithoutAppElement),
+              keyboardOwnerPID != nil || AX.isFocused(input) else { // Display only: unknown system focus needs the input's positive native focus flag. Keep showing this actual Codex destination while Codex is frontmost; never infer a pane or loosen actions' `hasFocus`. A nonactivating companion with an unreadable keyboard owner can also leave this ring visible. Ethan's Codex-only/AgentFlow requirements, chat01a250e2-0e71-7581-9664-340fb0c2b7e3.
             return .missing("not-internal-focus app-focus-error=\(focusError.rawValue) role=\(focused.map(AX.role) ?? "none") input-focused=\(AX.isFocused(input))")
         }
         guard let inputBounds = CodexWindowTracker.axFrame(input) else { return .missing("input-frame-unavailable") }

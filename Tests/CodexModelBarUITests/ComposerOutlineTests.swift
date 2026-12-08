@@ -126,6 +126,7 @@ final class ComposerOutlineTests: XCTestCase {
         XCTAssertFalse(ComposerOutline.hasOutlineKeyboardContext(codexPID: codexPID, frontmostPID: codexPID, keyboardOwnerPID: otherPID, agentFlowPIDs: agentFlowPIDs))
         XCTAssertFalse(ComposerOutline.hasOutlineKeyboardContext(codexPID: codexPID, frontmostPID: codexPID, keyboardOwnerPID: agentFlowPID, agentFlowPIDs: []))
         XCTAssertFalse(ComposerOutline.hasOutlineKeyboardContext(codexPID: codexPID, frontmostPID: nil, keyboardOwnerPID: codexPID, agentFlowPIDs: agentFlowPIDs))
-        XCTAssertFalse(ComposerOutline.hasOutlineKeyboardContext(codexPID: codexPID, frontmostPID: codexPID, keyboardOwnerPID: nil, agentFlowPIDs: agentFlowPIDs))
+        XCTAssertTrue(ComposerOutline.hasOutlineKeyboardContext(codexPID: codexPID, frontmostPID: codexPID, keyboardOwnerPID: nil, agentFlowPIDs: agentFlowPIDs), "A missing system property permits display only after the exact input's positive AXFocused check")
+        XCTAssertFalse(ComposerOutline.hasOutlineKeyboardContext(codexPID: codexPID, frontmostPID: otherPID, keyboardOwnerPID: nil, agentFlowPIDs: agentFlowPIDs))
     }
 }

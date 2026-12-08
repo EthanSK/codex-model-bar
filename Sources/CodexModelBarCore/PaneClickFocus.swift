@@ -44,6 +44,41 @@ public enum PaneClickFocus {
         }
     }
 
+    /// The old helper's silent-listener check (mouse_monitor.py 60–92), moved with its tests: macOS counted a hardware left press, yet no tap callback arrived by the next health tick. — Claude Opus 5.5
+    public struct ClickHealth {
+        private var lastSystemCount: UInt32?
+        private var received = 0, lastReceived = 0
+        private var awaitingCallback = false
+
+        public init() {}
+
+        public mutating func receivedMouseDown() { received += 1 }
+
+        /// Starts fresh evidence when the tap is (re-)enabled; presses missed before then cannot diagnose the new connection.
+        public mutating func restart(systemCount: UInt32) {
+            lastSystemCount = systemCount
+            lastReceived = received
+            awaitingCallback = false
+        }
+
+        /// A closed tap has no evidence until it is enabled again.
+        public mutating func forget() {
+            lastSystemCount = nil
+            awaitingCallback = false
+        }
+
+        /// One health tick. A suspected stall is confirmed only on the next tick, so an already-queued callback can still arrive; a counter reset is never a stall.
+        public mutating func isStalled(systemCount: UInt32) -> Bool {
+            guard let last = lastSystemCount else { return false }
+            let callbacksArrived = received != lastReceived
+            let stalled = awaitingCallback && !callbacksArrived && systemCount >= last
+            awaitingCallback = systemCount > last && !callbacksArrived
+            lastSystemCount = systemCount
+            lastReceived = received
+            return stalled
+        }
+    }
+
     public struct Node {
         public var role: String
         public var subrole: String
@@ -116,14 +151,14 @@ public enum PaneClickFocus {
               click.windowFrame == focus.windowFrame, let leaf = focus.nodes.first else { return nil }
         if let pane = click.pane,
            let index = click.nodes.firstIndex(where: \.isConversation), let frame = click.nodes[index].frame,
-           focus.windowFrame.contains(frame), frame.contains(point),
+           isInside(frame, outer: focus.windowFrame), frame.contains(point),
            !(pane == focus.pane && leaf.isEditable == true && leaf.frame?.contains(point) == true),
            !click.nodes[..<index].contains(where: { controlRoles.contains($0.role) }) {
             return Plan(pane: pane, frame: frame, usesFocusedConversation: false)
         }
         // Chromium's coarse cache may borrow only the freshly focused Conversation containing this exact click, never an old composer.
         if click.isCoarseHit, leaf.isEditable == false, leaf.isConversation,
-           let pane = focus.pane, let frame = leaf.frame, focus.windowFrame.contains(frame), frame.contains(point) {
+           let pane = focus.pane, let frame = leaf.frame, isInside(frame, outer: focus.windowFrame), frame.contains(point) {
             return Plan(pane: pane, frame: frame, usesFocusedConversation: true)
         }
         return nil
@@ -131,6 +166,13 @@ public enum PaneClickFocus {
 
     public static func isHighlight(clickCount: Int, dragPoints: CGFloat) -> Bool {
         clickCount > 1 || dragPoints > 4
+    }
+
+    /// The helper's measured rectangles allow one point of native rounding, while still rejecting empty or genuinely out-of-window regions. — GPT-6.1 Sol
+    public static func isInside(_ frame: CGRect, outer: CGRect) -> Bool {
+        frame.size.width > 0 && frame.size.height > 0
+            && frame.minX >= outer.minX - 1 && frame.minY >= outer.minY - 1
+            && frame.maxX <= outer.maxX + 1 && frame.maxY <= outer.maxY + 1 // Exact Rect.inside contract from pane_model.py28–32; CGRect.contains lost the original one-point allowance during migration.
     }
 
     /// Preserve Ethan's tuned waits: 300 ms during Flow, 3 seconds before an idle highlight is cleared. Modifiers alone never add a wait. — GPT-6.1 Sol

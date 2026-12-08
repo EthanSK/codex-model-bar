@@ -6,6 +6,18 @@ final class PaneClickFocusTests: XCTestCase {
     private let main = CGRect(x: 0, y: 40, width: 700, height: 850)
     private let side = CGRect(x: 700, y: 40, width: 500, height: 850)
 
+    func testOriginalOnePointGeometryAllowanceAcceptsFractionalPaneRoundingOnly() {
+        for offset: CGFloat in [-1, -0.5, 0] {
+            let rounded = CGRect(x: offset, y: 40, width: 700, height: 850)
+            XCTAssertEqual(PaneClickFocus.plan(click: body(rounded, pane: "main"), focus: editor(side, pane: "side"), point: CGPoint(x: 300, y: 300))?.pane, "main")
+        }
+        XCTAssertNil(PaneClickFocus.plan(click: body(main.offsetBy(dx: -1.01, dy: 0), pane: "main"), focus: editor(side, pane: "side"), point: CGPoint(x: 300, y: 300)))
+        XCTAssertTrue(PaneClickFocus.isInside(window.insetBy(dx: -1, dy: -1), outer: window))
+        XCTAssertFalse(PaneClickFocus.isInside(window.insetBy(dx: -1.01, dy: 0), outer: window))
+        XCTAssertFalse(PaneClickFocus.isInside(CGRect(x: 10, y: 10, width: 0, height: 20), outer: window))
+        XCTAssertFalse(PaneClickFocus.isInside(CGRect(x: 10, y: 10, width: 20, height: -1), outer: window))
+    }
+
     func testMeasuredMainBodyClickChoosesMainEvenWhenSideInputRetainsFocus() {
         let result = PaneClickFocus.plan(click: body(main, pane: "main"), focus: editor(side, pane: "side"), point: CGPoint(x: 300, y: 300))
         XCTAssertEqual(result?.pane, "main")
@@ -169,6 +181,62 @@ final class PaneClickFocusTests: XCTestCase {
         flow.reset()
         XCTAssertFalse(flow.isActive)
         XCTAssertFalse(flow.permitsHighlight(capturedStopRevision: admitted))
+    }
+
+    // The stall cases from Agent Flow's test_mouse_monitor.py (54–105), ported with ClickHealth. — Claude Opus 5.5
+    func testEnabledButSilentListenerIsStalledAfterTheNextHealthCheck() {
+        var health = started()
+        XCTAssertFalse(health.isStalled(systemCount: 101))
+        XCTAssertTrue(health.isStalled(systemCount: 101))
+    }
+
+    func testIdleWithoutSystemClicksIsNotAStall() {
+        var health = started()
+        for _ in 0..<10 { XCTAssertFalse(health.isStalled(systemCount: 100)) }
+    }
+
+    func testDelayedCallbackCancelsSuspectedStall() {
+        var health = started()
+        XCTAssertFalse(health.isStalled(systemCount: 101))
+        health.receivedMouseDown()
+        XCTAssertFalse(health.isStalled(systemCount: 101))
+        XCTAssertFalse(health.isStalled(systemCount: 101))
+    }
+
+    func testNormalCallbacksKeepListenerHealthy() {
+        var health = started()
+        for count: UInt32 in [101, 105, 110] {
+            health.receivedMouseDown()
+            XCTAssertFalse(health.isStalled(systemCount: count))
+        }
+    }
+
+    func testSystemCounterResetDoesNotReconnect() {
+        var health = started()
+        XCTAssertFalse(health.isStalled(systemCount: 101))
+        XCTAssertFalse(health.isStalled(systemCount: 0))
+        XCTAssertFalse(health.isStalled(systemCount: 0))
+    }
+
+    func testRestartOrReenableForgetsClicksMissedBefore() {
+        var health = started()
+        XCTAssertFalse(health.isStalled(systemCount: 101))
+        health.restart(systemCount: 101)
+        XCTAssertFalse(health.isStalled(systemCount: 101))
+        XCTAssertFalse(health.isStalled(systemCount: 101))
+    }
+
+    func testClosedListenerHasNoStallEvidence() {
+        var health = started()
+        health.forget()
+        XCTAssertFalse(health.isStalled(systemCount: 101))
+        XCTAssertFalse(health.isStalled(systemCount: 101))
+    }
+
+    private func started() -> PaneClickFocus.ClickHealth {
+        var health = PaneClickFocus.ClickHealth()
+        health.restart(systemCount: 100)
+        return health
     }
 
     private func body(_ frame: CGRect, pane: String) -> PaneClickFocus.Path {
