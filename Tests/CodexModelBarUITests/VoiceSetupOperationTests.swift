@@ -15,12 +15,14 @@ final class VoiceSetupOperationTests: XCTestCase {
         var modelResetsChoices = false
         var cancelAfterModel = false
         var readFailsAfterModel = false
+        var inspectionRefusal: String?
 
         var controls: VoiceSetupOperation.Controls {
             .init(isCurrent: { self.current }, inspect: {
                 self.reads += 1
-                if self.readFailsAfterModel && !self.actions.isEmpty { return nil }
-                return self.value
+                if let reason = self.inspectionRefusal { return .refused(reason) }
+                if self.readFailsAfterModel && !self.actions.isEmpty { return .refused("native-model-readback-unavailable") }
+                return .confirmed(self.value)
             }, selectModel: { model in
                 self.actions.append("model:" + model.id)
                 self.value = .init(model: model.id,
@@ -62,6 +64,44 @@ final class VoiceSetupOperationTests: XCTestCase {
         XCTAssertEqual(receipt.beforeReasoning, "xhigh")
         XCTAssertEqual(receipt.beforeSpeed, "fast")
         XCTAssertEqual(f.actions, [])
+    }
+
+    func testNativeInspectionRefusalSurvivesEveryPhaseWithoutClaimingAMissingCallOrSelecting() {
+        for phase in [VoiceSetupRequest.Phase.inspect, .apply, .verify] {
+            for reason in ["speed-menu-unavailable", "speed-selection-unreadable", "speed-menu-cleanup-unconfirmed",
+                           "native-model-unreadable", "native-model-readback-unavailable", "native-model-changed", "native-reasoning-changed"] {
+                let f = Fixture()
+                f.inspectionRefusal = reason
+                let receipt = f.run(phase: phase)
+                XCTAssertEqual(receipt.result, .refused)
+                XCTAssertEqual(receipt.reason, reason)
+                XCTAssertEqual(f.reads, 1)
+                XCTAssertEqual(f.actions, [])
+                XCTAssertNil(receipt.beforeModel)
+                XCTAssertNil(receipt.afterModel)
+                XCTAssertNil(receipt.selectedSpeed)
+            }
+        }
+    }
+
+    func testExpiredCurrentCallGuardDoesNotInspectOrSubstituteANativeRefusal() {
+        let f = Fixture()
+        f.current = false
+        f.inspectionRefusal = "speed-menu-cleanup-unconfirmed"
+        XCTAssertEqual(f.run(phase: .inspect).reason, "call-or-composer-unavailable")
+        XCTAssertEqual(f.reads, 0)
+        XCTAssertEqual(f.actions, [])
+    }
+
+    func testNativeReadbackRefusalAfterModelChoiceDoesNotReplayOrUseStaleAfterState() {
+        let f = Fixture()
+        f.readFailsAfterModel = true
+        let receipt = f.run()
+        XCTAssertEqual(receipt.reason, "native-model-readback-unavailable")
+        XCTAssertEqual(f.reads, 2)
+        XCTAssertEqual(f.actions, ["model:gpt-6.2-sol"])
+        XCTAssertNil(receipt.afterModel)
+        XCTAssertNil(receipt.selectedSpeed)
     }
 
     func testApplyUsesOneModelAndOneSpeedAndVerifyNeverSelects() {

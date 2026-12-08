@@ -8,9 +8,13 @@ enum VoiceSetupOperation {
         let reasoning: String
         let speed: ResponseSpeed
     }
+    enum Inspection {
+        case confirmed(Reading)
+        case refused(String)
+    }
     struct Controls {
         let isCurrent: () -> Bool
-        let inspect: () -> Reading?
+        let inspect: () -> Inspection
         let selectModel: (CodexModel) -> Bool
         let selectReasoning: (String, String) -> Bool
         let selectSpeed: (ResponseSpeed) -> Bool
@@ -19,7 +23,14 @@ enum VoiceSetupOperation {
     /// No retry or rollback replays a possibly completed native choice. — GPT-6.1 Sol
     static func run(_ request: VoiceSetupRequest, models: [CodexModel], controls: Controls) -> VoiceSetupReceipt {
         var receipt = VoiceSetupReceipt(request)
+        var inspectionRefusal: String?
         func current() -> Bool { request.isCurrent && controls.isCurrent() }
+        func inspect() -> Reading? {
+            switch controls.inspect() {
+            case .confirmed(let reading): return reading
+            case .refused(let reason): inspectionRefusal = reason; return nil
+            }
+        }
         func observe(_ reading: Reading) {
             receipt.afterModel = reading.model; receipt.afterReasoning = reading.reasoning
             receipt.selectedSpeed = reading.speed.rawValue.lowercased()
@@ -27,8 +38,9 @@ enum VoiceSetupOperation {
         func clearAfter() {
             receipt.afterModel = nil; receipt.afterReasoning = nil; receipt.selectedSpeed = nil
         }
-        func refuse(_ reason: String) -> VoiceSetupReceipt { receipt.reason = reason; return receipt }
-        guard current(), let before = controls.inspect(), current() else { return refuse("call-or-composer-unavailable") }
+        // Native read failures previously looked like a missing call/composer. Keep their actual refusal without retrying. Found and fixed by GPT-6.1 Sol.
+        func refuse(_ reason: String) -> VoiceSetupReceipt { receipt.reason = inspectionRefusal ?? reason; return receipt }
+        guard current(), let before = inspect(), current() else { return refuse("call-or-composer-unavailable") }
         receipt.beforeModel = before.model; receipt.beforeReasoning = before.reasoning
         receipt.beforeSpeed = before.speed.rawValue.lowercased(); observe(before)
         let target: CodexModel?
@@ -57,14 +69,14 @@ enum VoiceSetupOperation {
             guard current(), controls.selectModel(target) else { return refuse("model-selection-unconfirmed") }
             changed = true
         }
-        guard current(), var after = controls.inspect(), current() else { return refuse("model-readback-unavailable") }
+        guard current(), var after = inspect(), current() else { return refuse("model-readback-unavailable") }
         observe(after)
         guard after.model == target.id else { return refuse("model-selection-unconfirmed") }
         if after.reasoning != reasoning {
             clearAfter()
             guard current(), controls.selectReasoning(target.id, reasoning) else { return refuse("reasoning-selection-unconfirmed") }
             changed = true
-            guard current(), let confirmed = controls.inspect(), current() else { return refuse("reasoning-readback-unavailable") }
+            guard current(), let confirmed = inspect(), current() else { return refuse("reasoning-readback-unavailable") }
             after = confirmed; observe(after)
             guard after.model == target.id, after.reasoning == reasoning else { return refuse("reasoning-selection-unconfirmed") }
         }
@@ -77,7 +89,7 @@ enum VoiceSetupOperation {
             changed = true
         }
         clearAfter()
-        guard current(), let confirmed = controls.inspect(), current() else { return refuse("final-readback-unavailable") }
+        guard current(), let confirmed = inspect(), current() else { return refuse("final-readback-unavailable") }
         observe(confirmed)
         guard confirmed.model == target.id, confirmed.reasoning == reasoning, confirmed.speed == speed else { return refuse("selection-unconfirmed") }
         receipt.result = changed ? .applied : .alreadySelected

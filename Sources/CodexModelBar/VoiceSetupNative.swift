@@ -88,17 +88,24 @@ final class VoiceSetupNative {
         return CodexUI.speedMenuButton(original: button, title: buttonTitle, pane: pane)
     }
 
-    private func inspect() -> VoiceSetupOperation.Reading? {
-        guard let before = refresh() else { return nil }
-        let speed = CodexSpeedMenu.inspect(in: window, trigger: { self.trigger() }, ownsComposer: { self.ownsDraft() }, stillCurrent: { self.request.isCurrent })
-        guard case .selected(let tier) = speed, let after = refresh(), before.modelID == after.modelID,
-              before.effort == after.effort, let model = after.modelID, let reasoning = after.effort else {
-            Log.info("voice-setup request=\(request.requestId) phase=native-read result=unconfirmed")
-            return nil
+    private func inspect() -> VoiceSetupOperation.Inspection {
+        func refuse(_ reason: String) -> VoiceSetupOperation.Inspection {
+            Log.info("voice-setup request=\(request.requestId) phase=native-read result=refused reason=\(reason)")
+            return .refused(reason)
         }
+        guard let before = refresh() else { return refuse("native-model-unreadable") }
+        let speed = CodexSpeedMenu.inspect(in: window, trigger: { self.trigger() }, ownsComposer: { self.ownsDraft() }, stillCurrent: { self.request.isCurrent })
+        let tier: ResponseSpeed
+        switch speed {
+        case .selected(let selected): tier = selected
+        case .refused(let reason): return refuse(reason)
+        }
+        guard let after = refresh(), let model = after.modelID, let reasoning = after.effort else { return refuse("native-model-readback-unavailable") }
+        guard before.modelID == after.modelID else { return refuse("native-model-changed") }
+        guard before.effort == after.effort else { return refuse("native-reasoning-changed") }
         let value = VoiceSetupOperation.Reading(model: model, reasoning: reasoning, speed: tier)
         if baseline == nil { baseline = value }
-        return value
+        return .confirmed(value)
     }
 
     private func selectModel(_ target: CodexModel) -> Bool {

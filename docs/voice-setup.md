@@ -39,6 +39,8 @@ Every receipt echoes `requestId`, `callToken`, `expiresAtMs` and `phase`. Observ
 
 From build 63, identity refusals distinguish `call-identity-unknown`, `call-identity-unavailable`, `call-inactive`, and `call-changed`. Only a correlated, confirmed active valid different token produces `call-changed`. None permits a selection. The legacy speed-only strict boolean identity check remains compatible. These reasons do not replace the exact-pane or duplicate-title guards.
 
+Native inspection also preserves the Speed-menu reader's refusal (`speed-menu-unavailable`, `speed-selection-unreadable`, or `speed-menu-cleanup-unconfirmed`). An unreadable model, unavailable post-menu model read, or changed model/reasoning has its own `native-*` reason. These remain strict refusals: they neither prove that the call changed nor permit another selection attempt. Older installed bars can return the less specific `call-or-composer-unavailable` for these cases; that historical receipt cannot identify which native read failed.
+
 Successful receipts include `beforeModel`, `beforeReasoning`, `beforeSpeed`, `afterModel`, `afterReasoning`, `selectedSpeed`, `displaySpeed`, and `resolvedModel`. Reasoning must remain identical across all phases. `effectiveFirstTurn` is always `unverified`: selecting a model applies to subsequent turns and does not establish what answered the opening Voice turn.
 
 Codex's normal native speed setter can also remember that tier for future chats. `nativeSpeedDefaultMayChange` is true when a native speed choice was attempted, or an apply transport outcome is unknown. This route does not borrow an empty draft, create a window, prepare/restore defaults or proactively write a global model configuration.

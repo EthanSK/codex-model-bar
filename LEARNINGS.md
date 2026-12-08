@@ -54,6 +54,8 @@ Shared policy remains in the canonical [Development Workflow staging rule](/User
 
 The public H Chat identity receipt can be unknown during navigation/readiness. Only a correlated, confirmed active receipt with a valid different thread/call/PID token proves a different call. Keep unknown, inactive and unavailable evidence distinct in Voice setup refusals while all remain ineligible for selection. The old speed-only `matches` adapter still permits only the exact confirmed active token. This diagnostic distinction does not solve duplicate-title ownership or establish why a startup input guard cancelled.
 
+Native inspection must likewise retain the native Speed-menu refusal and distinguish it from an unavailable model read or changed model/reasoning. Collapsing those into an optional read loses the mechanism before the receipt is written. A generic historical `native-read unconfirmed` / `call-or-composer-unavailable` receipt cannot retrospectively identify the missing branch; a catalogue refresh beside it does not prove a catalogue fault. Preserving the reason is diagnostic coverage, not proof that the native-read mechanism has been repaired. — GPT-6.1 Sol
+
 ## 1.3.0: inspect an exact new Voice chat before changing its model
 
 The model-and-speed setup protocol uses the existing native model picker, reasoning commands and Speed menu. Inspect supplies canonical model, reasoning and speed; apply must match all three before-state values; verify is read-only. Resolve latest supported Sol from the catalogue, preserve reasoning or refuse before selecting, and keep the same deadline across phases. Never replay an uncertain native choice or present old after-fields as a new observation.
