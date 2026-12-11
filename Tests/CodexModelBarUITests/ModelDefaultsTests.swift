@@ -60,4 +60,18 @@ final class ModelDefaultsTests: XCTestCase {
         let models = ["unknown-a", "gemini-c", "claude-b", "gpt-a", "unknown-b"].map { CodexModel(id: $0, displayName: $0) }
         XCTAssertEqual(profile.ordered(models).map(\.id), ["gpt-a", "claude-b", "gemini-c", "unknown-a", "unknown-b"])
     }
+
+    func testUnlistedGenerationsFollowClassThenNumericAgeWithoutInventingNewClassRanks() {
+        let profile = ModelDefaults(modelOrder: ["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra",
+                                                "claude-opus-5-5", "claude-fable-5-2", "gemini-4-neon"])
+        let ids = ["private-a", "gemini-10-neon", "claude-fable-5-2", "gpt-6.10-astra", "gpt-7-zeta",
+                   "claude-opus-5-10", "gpt-6.3-astra", "gpt-6.2-astra", "gpt-7-sol", "gpt-7-alpha",
+                   "private-b", "gpt-6.1-terra", "claude-opus-5-5", "gemini-4-neon", "gpt-6-sol"]
+        let models = ids.map { CodexModel(id: $0, displayName: $0) }
+        let ordered = profile.ordered(models)
+        XCTAssertEqual(ordered.map(\.id), ["gpt-6.1-terra", "gpt-6-sol", "gpt-7-sol", "gpt-6.2-astra",
+            "gpt-6.3-astra", "gpt-6.10-astra", "gpt-7-zeta", "gpt-7-alpha", "claude-opus-5-5",
+            "claude-opus-5-10", "claude-fable-5-2", "gemini-4-neon", "gemini-10-neon", "private-a", "private-b"])
+        XCTAssertEqual(profile.ordered(ordered), ordered)
+    }
 }

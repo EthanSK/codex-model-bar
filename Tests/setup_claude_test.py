@@ -3,6 +3,7 @@
 import os
 import json
 import plistlib
+import shlex
 import shutil
 from pathlib import Path
 import subprocess
@@ -17,7 +18,7 @@ IDENTITY = f'{REVISION}-node22.23.5-{ARCHITECTURE}'
 
 class ModelDefaultsCaptureTests(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix='model-defaults-capture-')
+        temporary = tempfile.TemporaryDirectory(prefix='model defaults capture-')
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         (self.root / 'scripts').mkdir()
@@ -30,7 +31,7 @@ class ModelDefaultsCaptureTests(unittest.TestCase):
         defaults.chmod(0o755)
         script = (ROOT / 'scripts/capture-model-defaults.sh').read_text()
         self.script = self.root / 'scripts/capture-model-defaults.sh'
-        self.script.write_text(script.replace('/usr/bin/defaults', str(defaults)))
+        self.script.write_text(script.replace('/usr/bin/defaults', shlex.quote(str(defaults))))
         self.app = self.root / 'Candidate.app'
         (self.app / 'Contents/MacOS').mkdir(parents=True)
 

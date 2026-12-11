@@ -1,5 +1,9 @@
 # Learnings
 
+## 1.6.8: group every catalogue snapshot
+
+Applying an exact ID list only when the saved catalogue was empty left new versions at the end on refresh and restart. Use the release profile’s first occurrence of each provider and version-independent family to rank the merged catalogue. Compare versions numerically within a family. Keep unranked classes stable within their provider. The order of observations still determines which metadata wins, and button visibility remains separate from recognition of existing chats.
+
 ## 1.6.4: ease height without trailing focus or window movement
 
 The remaining reader follow-through restores per-attribute min(40 ms, remaining) reads inside each750 ms sample, its100 ms focus-recheck reserve, fatal-cycle rejection with usable partial ancestry, leaf AXFocused/editable evidence, the actual walked window when its leaf property is unavailable, and the100 ms departure recheck. A coarse hit may borrow only a positively focused noneditable Conversation. A second Model Bar copy is refused by an OS-held flock in Model Bar's own Application Support directory; never share Agent Flow's lock, since its Claude worker still legitimately runs. Settings and the native menu use the same existing focusInputOnChatClick owner; Off cancels work and closes the listener but retains Flow subscriptions. Original helper predicates and lock by Claude Opus5.5, reviewed and completed by GPT-6.1 Sol.288 Swift checks pass; real session-tap delivery remains a separate physical-click check. Shared AX queue,750 ms fresh-Conversation sampling versus the old500 ms search, and lack of isolated-process watchdog restart remain explicit integration differences.

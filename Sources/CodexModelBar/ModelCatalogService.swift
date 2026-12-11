@@ -10,15 +10,17 @@ final class ModelCatalogService {
     /// Where the last successful list is cached between launches.
     private let cacheURL: URL
     private let codexCacheURL: URL
+    private let defaults: ModelDefaults
     /// Serialise refresh/read/write so an older concurrent response cannot
     /// overwrite a newer, more complete saved catalogue.
     private let queue = DispatchQueue(label: "com.ethansk.codex-model-bar.catalog", qos: .utility)
 
-    init(cacheURL: URL? = nil, codexCacheURL: URL? = nil) {
+    init(cacheURL: URL? = nil, codexCacheURL: URL? = nil, defaults: ModelDefaults = Preferences.modelDefaults) {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Codex Model Bar", isDirectory: true)
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         self.cacheURL = cacheURL ?? base.appendingPathComponent("models.json")
+        self.defaults = defaults
         self.codexCacheURL = codexCacheURL ?? FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".codex/models_cache.json")
     }
@@ -61,11 +63,16 @@ final class ModelCatalogService {
     func loadCachedModels() -> [CodexModel] {
         queue.sync {
             let saved = readSavedModels()
-            let merged = Self.merge(saved: saved, observed: Self.readCodexCache(at: codexCacheURL))
-            let models = saved.isEmpty ? Preferences.modelDefaults.ordered(merged) : merged
-            save(models)
-            return models
+            return updateCatalogue(saved: saved, observed: Self.readCodexCache(at: codexCacheURL))
         }
+    }
+
+    /// Applying order only on first launch left newly discovered GPT buttons after Gemini.
+    /// Regroup once after merging all sources, including on restart. Found and fixed by GPT-6.3 Astra. — GPT-6.3 Astra
+    private func updateCatalogue(saved: [CodexModel], observed: [CodexModel]) -> [CodexModel] {
+        let models = defaults.ordered(Self.merge(saved: saved, observed: observed))
+        save(models)
+        return models
     }
 
     /// Merge shared-cache observations, falling back to app-server if it is missing.
@@ -85,12 +92,10 @@ final class ModelCatalogService {
             let observed = forceAppServer
                 ? Self.merge(saved: cacheObserved, observed: fetched ?? [])
                 : Self.merge(saved: fetched ?? [], observed: cacheObserved)
-            let merged = Self.merge(saved: saved, observed: observed)
-            let models = saved.isEmpty ? Preferences.modelDefaults.ordered(merged) : merged
+            let models = updateCatalogue(saved: saved, observed: observed)
             let observedIDs = Set(observed.map(\.id))
             let retained = saved.filter { !observedIDs.contains($0.id) }.map(\.id)
             Log.info("catalog-refresh observed=[\(observed.map(\.id).joined(separator: ","))] retained=[\(retained.joined(separator: ","))] total=\(models.count)")
-            save(models)
             DispatchQueue.main.async { completion(models.isEmpty ? nil : models) }
         }
     }

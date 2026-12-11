@@ -4,6 +4,38 @@ import XCTest
 import CodexModelBarCore
 
 final class ModelCatalogServiceTests: XCTestCase {
+    func testStartupAndRefreshRegroupUnlistedGenerationsAndKeepOlderChatMetadata() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let barCache = directory.appendingPathComponent("bar.json")
+        let codexCache = directory.appendingPathComponent("codex.json")
+        let old = CodexModel(id: "gpt-6.2-astra", displayName: "GPT-6.2-Astra",
+                             supportedEfforts: ["high"], speedTiers: [.ultrafast])
+        let profile = ModelDefaults(hiddenModelIDs: [old.id],
+                                    modelOrder: ["gpt-6.2-sol", old.id, "claude-opus-5-5", "gemini-4-neon"])
+        let service = ModelCatalogService(cacheURL: barCache, codexCacheURL: codexCache, defaults: profile)
+        let original = [old, CodexModel(id: "claude-opus-5-5", displayName: "Opus 5.5"),
+                        CodexModel(id: "gemini-4-neon", displayName: "Gemini 4 Neon"),
+                        CodexModel(id: "gpt-6.3-astra", displayName: "GPT-6.3-Astra")]
+        try JSONEncoder().encode(original).write(to: barCache)
+        try Data(#"{"models":[{"slug":"gpt-6.3-astra","display_name":"GPT-6.3-Astra"}]}"#.utf8).write(to: codexCache)
+        XCTAssertEqual(service.loadCachedModels(), [old, original[3], original[1], original[2]])
+        try Data(#"{"models":[{"slug":"gpt-7-sol"},{"slug":"gpt-6.10-astra"}]}"#.utf8).write(to: codexCache)
+        let refreshed = expectation(description: "New versions land with their class")
+        let expected = ["gpt-7-sol", old.id, "gpt-6.3-astra", "gpt-6.10-astra", "claude-opus-5-5", "gemini-4-neon"]
+        service.refresh(codexAppURL: nil) { models in
+            XCTAssertEqual(models?.map(\.id), expected)
+            XCTAssertEqual(models?.first { $0.id == old.id }, old)
+            XCTAssertEqual(CurrentModelMatcher.selection(forButtonTitle: "GPT-6.2 Astra High", among: models ?? []),
+                           CurrentSelection(modelID: old.id, effort: "high"))
+            refreshed.fulfill()
+        }
+        wait(for: [refreshed], timeout: 5)
+        XCTAssertEqual(try JSONDecoder().decode([CodexModel].self, from: Data(contentsOf: barCache)).map(\.id), expected)
+        XCTAssertEqual(service.loadCachedModels().map(\.id), expected)
+    }
+
     func testPartialCacheCannotRemoveGPTButtonsOrComposerRecognitionEvenAfterRestart() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("model-bar-catalog-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
