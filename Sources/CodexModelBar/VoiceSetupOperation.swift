@@ -46,6 +46,9 @@ enum VoiceSetupOperation {
         let target: CodexModel?
         switch request.modelPolicy {
         case .preserve: target = models.first { $0.id == before.model }
+        case .configured:
+            let matches = models.filter { !$0.hidden && $0.id == request.targetModel }
+            target = matches.count == 1 ? matches[0] : nil
         case .latestSol:
             target = models.filter { !$0.hidden && $0.id.range(of: #"^gpt-\d+(?:\.\d+)*-sol$"#, options: .regularExpression) != nil }
                 .max { $0.id.compare($1.id, options: .numeric) == .orderedAscending }
@@ -56,8 +59,8 @@ enum VoiceSetupOperation {
         guard before.model == request.expectedModel, before.reasoning == request.expectedReasoning,
               before.speed.rawValue.lowercased() == request.expectedSpeed else { return refuse("baseline-changed") }
         let speed = request.speed.tier ?? before.speed
-        guard speed == .standard || target.speedTiers.contains(speed) else { return refuse("tier-unavailable") }
-        let reasoning = before.reasoning
+        guard request.modelPolicy == .configured || speed == .standard || target.speedTiers.contains(speed) else { return refuse("tier-unavailable") }
+        let reasoning = request.targetReasoning ?? before.reasoning
         guard target.supportedEfforts.contains(reasoning) else { return refuse("reasoning-unavailable") }
         if request.phase == .verify {
             guard before.model == target.id, before.reasoning == reasoning, before.speed == speed else { return refuse("selection-unconfirmed") }
@@ -80,7 +83,11 @@ enum VoiceSetupOperation {
             after = confirmed; observe(after)
             guard after.model == target.id, after.reasoning == reasoning else { return refuse("reasoning-selection-unconfirmed") }
         }
-        if after.speed != speed {
+        // The native menu can remember a tier for other chats. For configured startup
+        // report the actual speed after the model change. The scoped thread setter
+        // can fill the speed gap without writing a shared default.
+        let finalSpeed = request.modelPolicy == .configured ? after.speed : speed
+        if after.speed != finalSpeed {
             // This is Codex's ordinary native side effect, accepted by the user; there is no temporary-default transaction. — GPT-6.1 Sol
             guard current() else { return refuse("speed-selection-unconfirmed") }
             clearAfter()
@@ -91,7 +98,7 @@ enum VoiceSetupOperation {
         clearAfter()
         guard current(), let confirmed = inspect(), current() else { return refuse("final-readback-unavailable") }
         observe(confirmed)
-        guard confirmed.model == target.id, confirmed.reasoning == reasoning, confirmed.speed == speed else { return refuse("selection-unconfirmed") }
+        guard confirmed.model == target.id, confirmed.reasoning == reasoning, confirmed.speed == finalSpeed else { return refuse("selection-unconfirmed") }
         receipt.result = changed ? .applied : .alreadySelected
         return receipt
     }

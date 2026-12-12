@@ -7,7 +7,7 @@ import os
 /// New Voice setup carries intent and a canonical baseline, never arbitrary keys or model strings. — GPT-6.1 Sol
 struct VoiceSetupRequest: Codable {
     enum Phase: String, Codable { case inspect, apply, verify }
-    enum ModelPolicy: String, Codable { case preserve, latestSol = "latest-supported-sol" }
+    enum ModelPolicy: String, Codable { case preserve, configured, latestSol = "latest-supported-sol" }
     enum Speed: String, Codable {
         case preserve, standard, fast, ultrafast
         var tier: ResponseSpeed? { ResponseSpeed.allCases.first { $0.rawValue.lowercased() == rawValue } }
@@ -23,13 +23,23 @@ struct VoiceSetupRequest: Codable {
     let expectedReasoning: String?
     let expectedSpeed: String?
 
+    // H Chat resolves the two independent choices from the supported catalogue.
+    // Older receivers refuse this new policy instead of silently ignoring its targets.
+    var targetModel: String? = nil
+    var targetReasoning: String? = nil
+    var validTargets: Bool {
+        if modelPolicy != .configured { return targetModel == nil && targetReasoning == nil }
+        return (1...256).contains(targetModel?.utf8.count ?? 0)
+            && (1...32).contains(targetReasoning?.utf8.count ?? 0) && speed == .preserve
+    }
+
     var identityRequest: VoiceSpeedRequest {
         VoiceSpeedRequest(requestId: requestId, callToken: callToken, expiresAtMs: expiresAtMs,
                           speed: "standard", chatTitle: chatTitle, verifyOnly: true)
     }
     var remaining: TimeInterval { identityRequest.remaining }
     var isCurrent: Bool {
-        identityRequest.isCurrent && (phase == .inspect ||
+        validTargets && identityRequest.isCurrent && (phase == .inspect ||
             (expectedModel?.isEmpty == false && expectedReasoning?.isEmpty == false
                 && ResponseSpeed.allCases.contains(where: { $0.rawValue.lowercased() == expectedSpeed })
                 && (expectedModel?.utf8.count ?? 0) <= 256 && (expectedReasoning?.utf8.count ?? 0) <= 32))

@@ -43,13 +43,42 @@ final class VoiceSetupOperationTests: XCTestCase {
 
         func run(phase: VoiceSetupRequest.Phase = .apply, policy: VoiceSetupRequest.ModelPolicy = .latestSol,
                  speed: VoiceSetupRequest.Speed = .ultrafast,
-                 model: String = "gpt-6.1-sol", effort: String = "xhigh", baselineSpeed: String = "fast") -> VoiceSetupReceipt {
+                 model: String = "gpt-6.1-sol", effort: String = "xhigh", baselineSpeed: String = "fast", target: String? = nil, effortTarget: String? = nil) -> VoiceSetupReceipt {
             let request = VoiceSetupRequest(requestId: UUID(), callToken: "\(UUID()):\(UUID()):108",
                 expiresAtMs: Int64((Date().timeIntervalSince1970 + 20) * 1000), chatTitle: "Exact Voice chat",
                 phase: phase, modelPolicy: policy, speed: speed,
-                expectedModel: model, expectedReasoning: effort, expectedSpeed: baselineSpeed)
+                expectedModel: model, expectedReasoning: effort, expectedSpeed: baselineSpeed, targetModel: target, targetReasoning: effortTarget)
             return VoiceSetupOperation.run(request, models: models, controls: controls)
         }
+    }
+
+    func testConfiguredChoiceReportsActualSpeedWithNoSharedTierWrite() {
+        let f = Fixture()
+        f.models.append(.init(id: "gpt-6.3-astra", displayName: "Astra", supportedEfforts: ["high"], speedTiers: [.fast]))
+        f.modelResetsChoices = true
+        let receipt = f.run(policy: .configured, speed: .preserve, target: "gpt-6.3-astra", effortTarget: "high")
+        XCTAssertEqual(receipt.result, .applied)
+        XCTAssertEqual(receipt.afterReasoning, "high")
+        XCTAssertEqual(receipt.selectedSpeed, "standard")
+        XCTAssertFalse(receipt.nativeSpeedDefaultMayChange)
+        XCTAssertEqual(f.actions, ["model:gpt-6.3-astra"])
+        let verified = f.run(phase: .verify, policy: .configured, speed: .preserve, model: "gpt-6.3-astra", effort: "high",
+                             baselineSpeed: "standard", target: "gpt-6.3-astra", effortTarget: "high")
+        XCTAssertEqual(verified.result, .verified)
+        XCTAssertEqual(f.actions.count, 1)
+    }
+
+    func testConfiguredReasoningAloneAndRefusedTargets() {
+        let f = Fixture()
+        for pair in [("unknown", "high"), ("gpt-6.1-sol", "absent"), ("", "high")] {
+            XCTAssertEqual(f.run(policy: .configured, speed: .preserve, target: pair.0, effortTarget: pair.1).result, .refused)
+        }
+        XCTAssertEqual(f.run(policy: .configured, speed: .fast, target: "gpt-6.1-sol", effortTarget: "high").result, .refused)
+        XCTAssertEqual(f.run(policy: .latestSol, target: "gpt-6.1-sol", effortTarget: "high").result, .refused)
+        XCTAssertEqual(f.run(policy: .configured, speed: .preserve, model: "changed", target: "gpt-6.1-sol", effortTarget: "high").reason, "baseline-changed")
+        XCTAssertTrue(f.actions.isEmpty)
+        XCTAssertEqual(f.run(policy: .configured, speed: .preserve, target: "gpt-6.1-sol", effortTarget: "high").result, .applied)
+        XCTAssertEqual(f.actions, ["reasoning:high"])
     }
 
     func testInspectionResolvesNumericNewestVisibleSolWithoutSelecting() {

@@ -22,7 +22,8 @@ H Chat owns new-call detection, exact thread navigation, unique-title validation
 ```
 
 - `phase`: `inspect`, `apply` or `verify`.
-- `modelPolicy`: `preserve` or `latest-supported-sol`. Latest Sol is resolved from the bar's native catalogue: visible numeric GPT Sol generations, newest first. No hardcoded generation fallback.
+- `modelPolicy`: `preserve`, `configured` or `latest-supported-sol`. Latest Sol is resolved from the bar's native catalogue: visible numeric GPT Sol generations, newest first. No hardcoded generation fallback.
+- From build 86, `configured` takes a unique visible catalogue ID in `targetModel` and a supported `targetReasoning`. It requires `speed: preserve` and reports the resulting tier, even if switching models reset it. Only the Voice agent can use the thread-scoped speed setter. The other policies reject these extra fields.
 - `speed`: `preserve`, `standard`, `fast` or `ultrafast`.
 - `expectedModel`, `expectedReasoning`, `expectedSpeed`: optional only on inspection; all three are required on apply/verify. They must exactly match the native canonical before-state. Preserved speed means that inspected speed, even if selecting a model changes its tier.
 - `callToken`: exact `THREAD_UUID:CALL_UUID:PID`; PID must be positive.
