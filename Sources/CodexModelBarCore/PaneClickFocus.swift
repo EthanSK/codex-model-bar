@@ -182,9 +182,11 @@ public enum PaneClickFocus {
             && frame.maxX <= outer.maxX + 1 && frame.maxY <= outer.maxY + 1 // Exact Rect.inside contract from pane_model.py28–32; CGRect.contains lost the original one-point allowance during migration.
     }
 
-    /// Preserve Ethan's tuned waits: 300 ms during Flow, 3 seconds before an idle highlight is cleared. Modifiers alone never add a wait. — GPT-6.1 Sol
+    public static let activeHighlightDelay: TimeInterval = 0.3
+
+    /// Existing fallback allowances when Agent Flow is running. A matching live capture can finish earlier. — GPT-6.3 Astra
     public static func highlightDelay(clickCount: Int, dragPoints: CGFloat, hasActiveFlow: Bool) -> TimeInterval {
-        isHighlight(clickCount: clickCount, dragPoints: dragPoints) ? (hasActiveFlow ? 0.3 : 3) : 0
+        isHighlight(clickCount: clickCount, dragPoints: dragPoints) ? (hasActiveFlow ? activeHighlightDelay : 3) : 0
     }
 
     private static let controlRoles: Set<String> = ["AXButton", "AXLink", "AXTextArea", "AXTextField", "AXComboBox",

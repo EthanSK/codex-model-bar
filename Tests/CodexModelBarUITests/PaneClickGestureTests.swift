@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 import CodexModelBarCore
 @testable import CodexModelBar
@@ -50,6 +51,79 @@ final class PaneClickGestureTests: XCTestCase {
                 }
             }
         }
+    }
+
+    func testIdleHighlightCountsFromReleaseAndStillCoversLateDictation() {
+        for pane in ["main", "side"] {
+            var click = request(2, at: 9.98, pane: pane)
+            click.releasedAt = 10
+            let plan = click.admission(hit: hit(pane), now: 10.117, doubleClickInterval: 0.8,
+                                       stop: 0, active: false)
+            XCTAssertEqual(plan.until, 13, accuracy: 0.0001)
+            XCTAssertGreaterThan(plan.until, 12.547)
+            XCTAssertEqual(plan.request.captureDeadline(until: plan.until, active: false, confirmed: true), plan.until)
+            XCTAssertEqual(click.admission(hit: hit(pane), now: 10.117, doubleClickInterval: 0.8,
+                                           stop: 0, active: false, flowRunning: false).until, 10.78, accuracy: 0.0001)
+            for count in [1, 3] {
+                var other = request(count, at: 9.8, pane: pane, drag: count == 1 ? 10 : 0)
+                other.releasedAt = 10
+                XCTAssertEqual(other.admission(hit: hit(pane), now: 10.12, doubleClickInterval: 0.8,
+                                               stop: 0, active: false, flowRunning: false).until, 10.12)
+            }
+        }
+    }
+
+    func testLiveCaptureCanFinishEarlyWithoutStealingTheThirdPress() {
+        for count in [1, 2, 3] {
+            var click = request(count, at: 9.8, drag: count == 1 ? 10 : 0)
+            click.releasedAt = 10
+            let plan = click.admission(hit: hit("main"), now: 10.11, doubleClickInterval: 0.8,
+                                       stop: 0, active: true)
+            XCTAssertEqual(plan.until, 10.41, accuracy: 0.0001)
+            XCTAssertEqual(click.captureDeadline(until: plan.until, active: true, confirmed: false), plan.until)
+            let early = click.captureDeadline(until: plan.until, active: true, confirmed: true)
+            XCTAssertEqual(early, count == 2 ? 10.3 : 10, accuracy: 0.0001)
+            if count == 2 {
+                XCTAssertGreaterThan(early, 10.247)
+                XCTAssertNotNil(plan.request.interruption(revision: 5, keys: 12, flow: .init(), pressed: false))
+            }
+        }
+    }
+
+    func testOnlyMatchingLiveMouseReceiptCanShortenWait() {
+        let capture = PaneClickFocusController.Capture(pid: 42, selectedAt: 123.125)
+        func matches(_ pid: Int = 42, _ timestamp: Double = 123.125, version: Int = 1) -> Bool {
+            capture.matches(["version": version, "sourcePID": pid, "selectedAt": timestamp])
+        }
+        XCTAssertTrue(matches())
+        XCTAssertTrue(matches(42, 123.1251))
+        XCTAssertFalse(matches(43))
+        XCTAssertFalse(matches(42, 123.108))
+        XCTAssertFalse(matches(42, 123.141))
+        XCTAssertFalse(matches(42, .nan))
+        XCTAssertFalse(matches(version: 2))
+        XCTAssertFalse(capture.matches(nil))
+        XCTAssertFalse(capture.matches(["sourcePID": 42, "selectedAt": 123.125]))
+    }
+
+    func testHighlightCueStaysInOneBarAndAddsNoControlOrWindow() {
+        let bar = BarView(frame: CGRect(x: 0, y: 0, width: 600, height: 30))
+        let other = BarView(frame: bar.frame)
+        let controls = bar.subviews
+        func lines(_ view: BarView) -> Int {
+            view.layer?.sublayers?.filter { $0.name == "highlightWait" }.count ?? 0
+        }
+        for _ in 0..<50 {
+            bar.showHighlightWait(until: ProcessInfo.processInfo.systemUptime + 3)
+            XCTAssertEqual(lines(bar), 1)
+            XCTAssertEqual(lines(other), 0)
+        }
+        bar.endHighlightWait()
+        XCTAssertEqual(lines(bar), 0)
+        bar.showHighlightWait(until: 0)
+        XCTAssertEqual(lines(bar), 0)
+        XCTAssertEqual(bar.subviews, controls)
+        XCTAssertNil(bar.window)
     }
 
     func testOnlyFirstTextPressUsesRemainderOfSystemInterval() {

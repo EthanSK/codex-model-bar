@@ -23,6 +23,20 @@ final class PaneClickFocusController {
         let window: AXUIElement
         let proof: PaneClickFocus.Path
     }
+    /// Only the current gesture can use Agent Flow's text-free live selection receipt.
+    /// Both apps convert the same native release timestamp to wall time. — GPT-6.3 Astra
+    struct Capture {
+        let pid: pid_t
+        let selectedAt: TimeInterval
+        var confirmed = false
+
+        func matches(_ info: [AnyHashable: Any]?) -> Bool {
+            guard info?["version"] as? Int == 1, info?["sourcePID"] as? Int == Int(pid),
+                  let time = info?["selectedAt"] as? Double else { return false }
+            return abs(time - selectedAt) < 0.002 // Allow clock sampling skew, never match by PID alone.
+        }
+    }
+
     struct Request {
         let revision: UInt
         let keys: UInt32
@@ -32,6 +46,7 @@ final class PaneClickFocusController {
         let dragPoints: CGFloat
         var flowStopRevision: UInt? // The old helper admits Flow state after its initial AX samples, not at mouse-up. Found and fixed by GPT-6.1 Sol.
         let pressedAt: TimeInterval
+        var releasedAt: TimeInterval?
         var firstTextClick = false
         var appReturn = false // The old helper's app-return current() also vetoed a pending or held mouse press at every restore boundary, through the final write and verification (inspector.py 845–847); a press can begin before its monitor callback advances `revision`. Audit PF3. — Claude Opus 5.5
         var highlight: Bool { PaneClickFocus.isHighlight(clickCount: clickCount, dragPoints: dragPoints) }
@@ -44,7 +59,7 @@ final class PaneClickFocusController {
         /// Keep the first press on message text from moving the caret mid-selection. The time spent
         /// holding the mouse and reading the pane counts toward macOS's interval. Found and fixed by GPT-6.3 Astra. — GPT-6.3 Astra
         func admission(hit: PaneClickFocus.Path, now: TimeInterval, doubleClickInterval: TimeInterval,
-                       stop: UInt, active: Bool) -> (request: Request, until: TimeInterval) {
+                       stop: UInt, active: Bool, flowRunning: Bool = true) -> (request: Request, until: TimeInterval) {
             var admitted = self
             admitted.flowStopRevision = stop
             if clickCount == 1, !highlight, hit.nodes.first?.role == "AXStaticText" {
@@ -52,7 +67,23 @@ final class PaneClickFocusController {
                 return (admitted, max(now, pressedAt + doubleClickInterval))
             }
             let delay = PaneClickFocus.highlightDelay(clickCount: clickCount, dragPoints: dragPoints, hasActiveFlow: active)
-            return (admitted, now + delay)
+            guard highlight, !active else { return (admitted, now + delay) }
+            // Agent Flow only reads a pre-dictation highlight at Start. Count the AX work inside
+            // that allowance, and skip the idle allowance if Flow is closed. Found and fixed by GPT-6.3 Astra.
+            let released = releasedAt ?? now
+            let closed = clickCount == 2 ? pressedAt + doubleClickInterval : released
+            return (admitted, max(now, min(released + delay, flowRunning ? .infinity : closed)))
+        }
+
+        /// A confirmed live read releases the wait, but a double-click can still become a triple.
+        /// Keep the original short guard for that press, measured from release. — GPT-6.3 Astra
+        private func gestureEnd(_ released: TimeInterval) -> TimeInterval {
+            released + (clickCount == 2 ? PaneClickFocus.activeHighlightDelay : 0)
+        }
+
+        func captureDeadline(until: TimeInterval, active: Bool, confirmed: Bool) -> TimeInterval {
+            guard highlight, active, confirmed, let releasedAt else { return until }
+            return min(until, gestureEnd(releasedAt))
         }
 
         func interruption(revision current: UInt, keys count: UInt32, flow: PaneClickFocus.FlowActivity,
@@ -80,7 +111,19 @@ final class PaneClickFocusController {
     private var tapRetryDelay: TimeInterval = 5 // inspector.py 371 and 440–443: retry after 5 s, doubling to 60 s while the tap cannot be created.
     private var workspaceObservers: [NSObjectProtocol] = []
     private var flowObservers: [NSObjectProtocol] = []
-    private var revision: UInt = 0
+    private var revision: UInt = 0 {
+        didSet { capture = nil; clearCountdown() }
+    }
+    private var capture: Capture?
+    private var countdownRevision: UInt?
+    var onHighlightWait: ((CGRect, TimeInterval) -> Void)?
+    var onHighlightEnd: (() -> Void)?
+
+    private func clearCountdown() {
+        guard countdownRevision != nil else { return }
+        countdownRevision = nil
+        onHighlightEnd?()
+    }
     private var lastCancelledSelection: UInt?
     private var mouseDown: (point: CGPoint, timestamp: TimeInterval)?
     private var flow = PaneClickFocus.FlowActivity()
@@ -204,9 +247,14 @@ final class PaneClickFocusController {
         mouseDown = nil
         revision &+= 1
         guard let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == AppInfo.codexBundleID else { return } // As in the old helper, a press on Model Bar's own panel above Codex reaches the hit test below, whose owner check rejects it; a session tap has no documented own-process flag.
+        let uptime = ProcessInfo.processInfo.systemUptime
         let request = Request(revision: revision, keys: Self.keyCount, pid: app.processIdentifier, point: point,
                               clickCount: event.clickCount, dragPoints: hypot(point.x - down.point.x, point.y - down.point.y),
-                              flowStopRevision: nil, pressedAt: down.timestamp)
+                              flowStopRevision: nil, pressedAt: down.timestamp,
+                              releasedAt: Request.pressTime(timestamp: event.timestamp, receivedAt: uptime))
+        if request.highlight, flow.isActive, event.timestamp > 0, event.timestamp <= uptime {
+            capture = Capture(pid: request.pid, selectedAt: Date().timeIntervalSince1970 + event.timestamp - uptime)
+        }
         Log.info("pane-focus phase=click request=\(request.revision) highlight=\(request.highlight) click-count=\(request.clickCount)")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) { [weak self] in self?.readClick(request, attempt: 0) } // Existing renderer settle, not a new delay.
     }
@@ -257,16 +305,23 @@ final class PaneClickFocusController {
             }
             // Match the old helper's admission boundary after AX sampling. A mode Off before this point is baseline state, not cancellation of an already-admitted highlight. Found and fixed by GPT-6.1 Sol.
             let baseline = DispatchQueue.main.sync {
-                (epoch: self.flowEpoch, stop: self.flow.stopRevision, active: self.hasActiveFlow, interval: NSEvent.doubleClickInterval)
+                let running = !request.highlight || self.flowRunning
+                return (epoch: self.flowEpoch, stop: self.flow.stopRevision, active: self.flow.isActive && running,
+                        running: running, interval: NSEvent.doubleClickInterval)
             }
             let now = ProcessInfo.processInfo.systemUptime
             let (admitted, until) = request.admission(hit: clicked.proof, now: now, doubleClickInterval: baseline.interval,
-                                                      stop: baseline.stop, active: baseline.active)
+                                                      stop: baseline.stop, active: baseline.active, flowRunning: baseline.running)
             let delayMS = Int(((until - now) * 1000).rounded())
             let editor = focus.proof.nodes.first?.isEditable.map { String($0) } ?? "unknown"
             Log.info("pane-focus phase=planned request=\(request.revision) from=\(focus.proof.pane ?? "unknown") pane=\(plan.pane) highlight=\(request.highlight) delay-ms=\(delayMS) first-text=\(admitted.firstTextClick) initial-editor=\(editor)")
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.isCurrent(admitted) else { return }
+                if admitted.highlight, baseline.running, !baseline.active, self.flowEpoch == baseline.epoch,
+                   until > ProcessInfo.processInfo.systemUptime {
+                    self.countdownRevision = admitted.revision
+                    self.onHighlightWait?(clicked.proof.windowFrame, until)
+                }
                 self.waitForHighlight(admitted, plan: plan, window: focus.window, epoch: baseline.epoch,
                                       idle: !baseline.active, until: until)
             }
@@ -275,25 +330,33 @@ final class PaneClickFocusController {
 
     private func waitForHighlight(_ request: Request, plan: PaneClickFocus.Plan, window: AXUIElement,
                                   epoch: UInt, idle: Bool, until: TimeInterval) {
-        guard isCurrent(request) else { return }
+        guard isCurrent(request) else {
+            if countdownRevision == request.revision { clearCountdown() }
+            return
+        }
         if request.highlight, flowEpoch != epoch {
+            clearCountdown()
             guard idle, hasActiveFlow else {
                 traceSkip("flow-epoch-changed-during-active-wait", request: request); return // A stop must not redirect Agent Flow's auto-send Return into a different input.
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + PaneClickFocus.activeHighlightDelay) { [weak self] in
                 guard let self, self.hasActiveFlow, self.isCurrent(request) else { return }
                 // Recording plus typing emits two starts; like the old helper, accept both while the same session remains active.
                 self.beginFocus(request, plan: plan, window: window, epoch: self.flowEpoch)
             }
             return
         }
-        let remaining = until - ProcessInfo.processInfo.systemUptime
+        let deadline = request.captureDeadline(until: until, active: !idle, confirmed: capture?.confirmed == true)
+        let remaining = deadline - ProcessInfo.processInfo.systemUptime
         if remaining > 0 {
             let next = request.highlight ? min(0.025, remaining) : remaining
             DispatchQueue.main.asyncAfter(deadline: .now() + next) { [weak self] in
                 self?.waitForHighlight(request, plan: plan, window: window, epoch: epoch, idle: idle, until: until)
             }
         } else {
+            clearCountdown()
+            capture = nil
+            if deadline < until { Log.info("pane-focus phase=captured request=\(request.revision) click-count=\(request.clickCount)") }
             beginFocus(request, plan: plan, window: window, epoch: epoch)
         }
     }
@@ -467,6 +530,9 @@ final class PaneClickFocusController {
         let name = notification.name.rawValue
         if notification.object as? String == "agent-flow-browser-playback" { return } // Same native broadcast tag as Agent Flow; playback ending must not release microphone capture protection.
         switch name {
+        case Self.capturedName:
+            if flow.isActive, capture?.matches(notification.userInfo) == true { capture?.confirmed = true }
+            return
         case "com.ethansk.voiceink.typingBoxKeyboardReturnOn": flow.receive(.typingStarted)
         case "com.ethansk.voiceink.typingBoxKeyboardReturnOff": flow.receive(.typingStopped)
         case "com.ethansk.voiceink.recordingStarted", "com.ethansk.voiceink.recordingCaptureStarted.v1": flow.receive(.recordingStarted)
@@ -474,11 +540,14 @@ final class PaneClickFocusController {
              "com.ethansk.voiceink.recordingStoppedPreservingPlayback": flow.receive(.recordingStopped)
         default: return
         }
+        if !flow.isActive { capture = nil }
         Log.info("pane-focus phase=flow-state recording=\(flow.recording) typing-return=\(flow.typing) epoch=\(flow.epoch) stop=\(flow.stopRevision)")
     }
 
-    private var hasActiveFlow: Bool {
-        flow.isActive && !NSRunningApplication.runningApplications(withBundleIdentifier: AppInfo.agentFlowBundleID).isEmpty
+    private var hasActiveFlow: Bool { flow.isActive && flowRunning }
+
+    private var flowRunning: Bool {
+        !NSRunningApplication.runningApplications(withBundleIdentifier: AppInfo.agentFlowBundleID).isEmpty
     }
 
     // MARK: - Bounded native reads; these run only on CodexAX.queue.
@@ -677,7 +746,8 @@ final class PaneClickFocusController {
     private static let preferenceKey = "focusInputOnChatClick"
 
     private static var keyCount: UInt32 { CGEventSource.counterForEventType(.combinedSessionState, eventType: .keyDown) }
-    private static let flowNames = ["com.ethansk.voiceink.typingBoxKeyboardReturnOn", "com.ethansk.voiceink.typingBoxKeyboardReturnOff",
+    private static let capturedName = "com.ethansk.agentflow.selectionCaptured"
+    private static let flowNames = [capturedName, "com.ethansk.voiceink.typingBoxKeyboardReturnOn", "com.ethansk.voiceink.typingBoxKeyboardReturnOff",
                                     "com.ethansk.voiceink.recordingStarted", "com.ethansk.voiceink.recordingStopped",
                                     "com.ethansk.voiceink.recordingCaptureStarted.v1", "com.ethansk.voiceink.recordingCaptureStopped.v1",
                                     "com.ethansk.voiceink.recordingStoppedPreservingPlayback"]

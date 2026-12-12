@@ -93,6 +93,37 @@ final class BarView: NSVisualEffectView {
     private var currentSpeed: ResponseSpeed? // Best-effort speed of the focused chat; nil when Codex's model button was not read.
     var displayedSpeed: ResponseSpeed? { currentSpeed }
     private var statusHideWork: DispatchWorkItem?
+    private var highlightLine: CALayer?
+
+    /// Show time left to start dictating without drawing the focused-input ring or adding a hit target.
+    /// Core Animation owns the sweep. A replacement, cancellation or deadline removes it. — GPT-6.3 Astra
+    func showHighlightWait(until deadline: TimeInterval) {
+        endHighlightWait()
+        let remaining = deadline - ProcessInfo.processInfo.systemUptime
+        guard remaining > 0, let layer, bounds.width > 0 else { return }
+        let line = CALayer()
+        line.name = "highlightWait"
+        line.backgroundColor = NSColor.controlAccentColor.cgColor
+        line.anchorPoint = CGPoint(x: 0, y: 0.5)
+        line.frame = CGRect(x: 0, y: isFlipped ? bounds.height - 2 : 0, width: bounds.width, height: 2)
+        line.autoresizingMask = [.layerWidthSizable, isFlipped ? .layerMinYMargin : .layerMaxYMargin]
+        layer.addSublayer(line)
+        highlightLine = line
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        let sweep = CABasicAnimation(keyPath: "transform.scale.x")
+        sweep.fromValue = 1
+        sweep.toValue = 0
+        sweep.duration = remaining
+        sweep.timingFunction = CAMediaTimingFunction(name: .linear)
+        sweep.isRemovedOnCompletion = false
+        sweep.fillMode = .forwards
+        line.add(sweep, forKey: "countdown")
+    }
+
+    func endHighlightWait() {
+        highlightLine?.removeFromSuperlayer()
+        highlightLine = nil
+    }
 
     var currentModelIdentifier: String? { currentModelID }
 

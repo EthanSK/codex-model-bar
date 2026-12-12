@@ -116,6 +116,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         watcher.onFocusedWindowChange = { [weak self] in self?.tracker.fullScan() }
         tracker.onChange = { [weak self] snapshot in self?.layout(for: snapshot) }
         tracker.start() // The former guessed click resolver stays removed; PaneClickFocusController now requires the live Conversation proof from Agent Flow's helper (task 01a250e2-0e71-7581-9664-340fb0c2b7e3).
+        paneClickFocus.onHighlightWait = { [weak self] bounds, deadline in
+            guard let self, let id = self.tracker.snapshot.focusedWindowID,
+                  self.tracker.snapshot.taskWindow(matching: bounds)?.id == id,
+                  let bar = self.bars[id], bar.panel?.isVisible == true else { return }
+            bar.view.showHighlightWait(until: deadline)
+        }
+        paneClickFocus.onHighlightEnd = { [weak self] in self?.barViews.forEach { $0.endHighlightWait() } }
         paneClickFocus.start()
         voiceChatJump.start()
         voiceSpeedCommand.start()
