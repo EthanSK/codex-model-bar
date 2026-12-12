@@ -23,16 +23,47 @@ final class PaneClickFocusController {
         let window: AXUIElement
         let proof: PaneClickFocus.Path
     }
-    private struct Request {
+    struct Request {
         let revision: UInt
         let keys: UInt32
         let pid: pid_t
         let point: CGPoint
         let clickCount: Int
         let dragPoints: CGFloat
-        let flowStopRevision: UInt? // The old helper admits Flow state after its initial AX samples, not at mouse-up. Found and fixed by GPT-6.1 Sol.
+        var flowStopRevision: UInt? // The old helper admits Flow state after its initial AX samples, not at mouse-up. Found and fixed by GPT-6.1 Sol.
+        let pressedAt: TimeInterval
+        var firstTextClick = false
         var appReturn = false // The old helper's app-return current() also vetoed a pending or held mouse press at every restore boundary, through the final write and verification (inspector.py 845–847); a press can begin before its monitor callback advances `revision`. Audit PF3. — Claude Opus 5.5
         var highlight: Bool { PaneClickFocus.isHighlight(clickCount: clickCount, dragPoints: dragPoints) }
+        var protectsSelection: Bool { highlight || firstTextClick }
+
+        static func pressTime(timestamp: TimeInterval, receivedAt: TimeInterval) -> TimeInterval {
+            timestamp > 0 && timestamp <= receivedAt ? timestamp : receivedAt
+        }
+
+        /// Keep the first press on message text from moving the caret mid-selection. The time spent
+        /// holding the mouse and reading the pane counts toward macOS's interval. Found and fixed by GPT-6.3 Astra. — GPT-6.3 Astra
+        func admission(hit: PaneClickFocus.Path, now: TimeInterval, doubleClickInterval: TimeInterval,
+                       stop: UInt, active: Bool) -> (request: Request, until: TimeInterval) {
+            var admitted = self
+            admitted.flowStopRevision = stop
+            if clickCount == 1, !highlight, hit.nodes.first?.role == "AXStaticText" {
+                admitted.firstTextClick = true
+                return (admitted, max(now, pressedAt + doubleClickInterval))
+            }
+            let delay = PaneClickFocus.highlightDelay(clickCount: clickCount, dragPoints: dragPoints, hasActiveFlow: active)
+            return (admitted, now + delay)
+        }
+
+        func interruption(revision current: UInt, keys count: UInt32, flow: PaneClickFocus.FlowActivity,
+                          pressed: @autoclosure () -> Bool) -> String? {
+            if current != revision { return "newer-click-or-app-event" }
+            if count != keys { return "newer-key" }
+            if protectsSelection && !flow.permitsHighlight(capturedStopRevision: flowStopRevision) { return "flow-state-changed-after-admission" }
+            if protectsSelection && pressed() { return "newer-mouse-press" }
+            if appReturn && pressed() { return "mouse-pressed-during-app-return" }
+            return nil
+        }
     }
     private struct Target {
         let input: AXUIElement
@@ -50,8 +81,8 @@ final class PaneClickFocusController {
     private var workspaceObservers: [NSObjectProtocol] = []
     private var flowObservers: [NSObjectProtocol] = []
     private var revision: UInt = 0
-    private var lastCancelledHighlight: UInt?
-    private var mouseDown: CGPoint?
+    private var lastCancelledSelection: UInt?
+    private var mouseDown: (point: CGPoint, timestamp: TimeInterval)?
     private var flow = PaneClickFocus.FlowActivity()
     private var flowEpoch: UInt { flow.epoch }
     private var remembered: Target? // AX.queue owns this exact input reference; no text, rectangles learned from clicks, or disk history.
@@ -166,7 +197,7 @@ final class PaneClickFocusController {
         guard let point = event.cgEvent?.location else { return }
         if event.type == .leftMouseDown {
             revision &+= 1
-            mouseDown = point
+            mouseDown = (point, Request.pressTime(timestamp: event.timestamp, receivedAt: ProcessInfo.processInfo.systemUptime))
             return
         }
         guard let down = mouseDown else { revision &+= 1; return }
@@ -174,7 +205,8 @@ final class PaneClickFocusController {
         revision &+= 1
         guard let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == AppInfo.codexBundleID else { return } // As in the old helper, a press on Model Bar's own panel above Codex reaches the hit test below, whose owner check rejects it; a session tap has no documented own-process flag.
         let request = Request(revision: revision, keys: Self.keyCount, pid: app.processIdentifier, point: point,
-                              clickCount: event.clickCount, dragPoints: hypot(point.x - down.x, point.y - down.y), flowStopRevision: nil)
+                              clickCount: event.clickCount, dragPoints: hypot(point.x - down.point.x, point.y - down.point.y),
+                              flowStopRevision: nil, pressedAt: down.timestamp)
         Log.info("pane-focus phase=click request=\(request.revision) highlight=\(request.highlight) click-count=\(request.clickCount)")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) { [weak self] in self?.readClick(request, attempt: 0) } // Existing renderer settle, not a new delay.
     }
@@ -183,14 +215,13 @@ final class PaneClickFocusController {
         let check = {
             let reason: String?
             if !self.isEnabled { reason = "turned-off" }
-            else if self.revision != request.revision { reason = "newer-click-or-app-event" }
-            else if Self.keyCount != request.keys { reason = "newer-key" }
-            else if request.highlight && !self.flow.permitsHighlight(capturedStopRevision: request.flowStopRevision) { reason = "flow-state-changed-after-admission" }
-            else if NSWorkspace.shared.frontmostApplication?.processIdentifier != request.pid { reason = "foreground-changed" }
-            else if request.appReturn && (self.mouseDown != nil || NSEvent.pressedMouseButtons != 0) { reason = "mouse-pressed-during-app-return" } // Native mask catches a press whose monitor callback has not run yet.
+            else if let interrupted = request.interruption(revision: self.revision, keys: Self.keyCount, flow: self.flow,
+                                                           pressed: self.mouseDown != nil || NSEvent.pressedMouseButtons != 0) {
+                reason = interrupted
+            } else if NSWorkspace.shared.frontmostApplication?.processIdentifier != request.pid { reason = "foreground-changed" }
             else { reason = nil }
-            if let reason, request.highlight, self.lastCancelledHighlight != request.revision {
-                self.lastCancelledHighlight = request.revision
+            if let reason, request.protectsSelection, self.lastCancelledSelection != request.revision {
+                self.lastCancelledSelection = request.revision
                 Log.info("pane-focus phase=cancelled request=\(request.revision) reason=\(reason)")
             }
             return reason == nil
@@ -225,12 +256,15 @@ final class PaneClickFocusController {
                 self.traceSkip("unproven-chat-hit click-pane=\(clicked.proof.pane ?? "unknown") focus-pane=\(focus.proof.pane ?? "unknown")", request: request); return
             }
             // Match the old helper's admission boundary after AX sampling. A mode Off before this point is baseline state, not cancellation of an already-admitted highlight. Found and fixed by GPT-6.1 Sol.
-            let baseline = DispatchQueue.main.sync { (epoch: self.flowEpoch, stop: self.flow.stopRevision, active: self.hasActiveFlow) }
-            let admitted = Request(revision: request.revision, keys: request.keys, pid: request.pid, point: request.point,
-                                   clickCount: request.clickCount, dragPoints: request.dragPoints, flowStopRevision: baseline.stop)
-            let delay = PaneClickFocus.highlightDelay(clickCount: request.clickCount, dragPoints: request.dragPoints, hasActiveFlow: baseline.active)
-            let until = ProcessInfo.processInfo.systemUptime + delay
-            Log.info("pane-focus phase=planned request=\(request.revision) from=\(focus.proof.pane ?? "unknown") pane=\(plan.pane) highlight=\(request.highlight) delay-ms=\(Int(delay * 1000))")
+            let baseline = DispatchQueue.main.sync {
+                (epoch: self.flowEpoch, stop: self.flow.stopRevision, active: self.hasActiveFlow, interval: NSEvent.doubleClickInterval)
+            }
+            let now = ProcessInfo.processInfo.systemUptime
+            let (admitted, until) = request.admission(hit: clicked.proof, now: now, doubleClickInterval: baseline.interval,
+                                                      stop: baseline.stop, active: baseline.active)
+            let delayMS = Int(((until - now) * 1000).rounded())
+            let editor = focus.proof.nodes.first?.isEditable.map { String($0) } ?? "unknown"
+            Log.info("pane-focus phase=planned request=\(request.revision) from=\(focus.proof.pane ?? "unknown") pane=\(plan.pane) highlight=\(request.highlight) delay-ms=\(delayMS) first-text=\(admitted.firstTextClick) initial-editor=\(editor)")
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.isCurrent(admitted) else { return }
                 self.waitForHighlight(admitted, plan: plan, window: focus.window, epoch: baseline.epoch,
@@ -255,7 +289,8 @@ final class PaneClickFocusController {
         }
         let remaining = until - ProcessInfo.processInfo.systemUptime
         if remaining > 0 {
-            DispatchQueue.main.asyncAfter(deadline: .now() + min(0.025, remaining)) { [weak self] in
+            let next = request.highlight ? min(0.025, remaining) : remaining
+            DispatchQueue.main.asyncAfter(deadline: .now() + next) { [weak self] in
                 self?.waitForHighlight(request, plan: plan, window: window, epoch: epoch, idle: idle, until: until)
             }
         } else {
@@ -290,7 +325,7 @@ final class PaneClickFocusController {
             }
             let target = Target(input: input, conversation: conversation, frame: plan.frame, window: window, pid: request.pid, pane: plan.pane)
             if CFEqual(initial, input) {
-                guard self.selectionLength(input) == 0, self.setFocused(conversation) else { return }
+                guard self.selectionLength(input) == 0, self.isCurrent(request), self.setFocused(conversation) else { return }
                 // Chromium ignores AXFocused=false. Renew through this exact Conversation, as the existing helper does.
                 self.verify(conversation, target: target, request: request, onlyOtherAllowed: input) { [weak self] in self?.focusInput(target, request: request) }
             } else {
@@ -312,11 +347,11 @@ final class PaneClickFocusController {
     }
 
     private func traceSkip(_ reason: String, request: Request) {
-        if request.highlight { Log.info("pane-focus phase=skipped request=\(request.revision) reason=\(reason)") }
+        if request.protectsSelection { Log.info("pane-focus phase=skipped request=\(request.revision) reason=\(reason)") }
     }
 
     private func focusInput(_ target: Target, request: Request) {
-        guard isCurrent(request), sameWindow(target.input, target.window), setFocused(target.input) else { return }
+        guard sameWindow(target.input, target.window), isCurrent(request), setFocused(target.input) else { return }
         verify(target.input, target: target, request: request) { [weak self] in
             guard let self else { return }
             let caret = self.placeCaret(target, request: request)
@@ -354,7 +389,7 @@ final class PaneClickFocusController {
               measured(), let input = findInput(target.conversation, frame: target.frame),
               CFEqual(input, target.input), selectionLength(input) == 0, isCurrent(request),
               isFocused(target.conversation, app: application(target.pid)), sameWindow(target.input, target.window),
-              measured(), setFocused(input) else { return }
+              measured(), isCurrent(request), setFocused(input) else { return }
         verify(input, target: target, request: request) { [weak self] in
             guard let self else { return }
             let caret = self.placeCaret(target, request: request)
@@ -387,7 +422,7 @@ final class PaneClickFocusController {
         let pid = app.processIdentifier
         let returning = notification.name == NSWorkspace.didActivateApplicationNotification
         let request = Request(revision: revision, keys: Self.keyCount, pid: pid, point: .zero, clickCount: 1, dragPoints: 0, flowStopRevision: flow.stopRevision,
-                              appReturn: returning)
+                              pressedAt: 0, appReturn: returning)
         AX.enqueueAction { [weak self] in
             guard let self else { return }
             if returning { self.restore(request) }
@@ -599,7 +634,7 @@ final class PaneClickFocusController {
         var range = CFRange(location: count, length: 0)
         guard let value = AXValueCreate(.cfRange, &range) else { return "range-unavailable" }
         guard selectionLength(target.input) == 0 else { return "selection-present-or-unreadable" }
-        guard exact() else { return "superseded" } // Codex can move focus during the reads above; the old setter's final predicate re-read exact focus and window (325–329). Audit PF4.
+        guard exact(), isCurrent(request) else { return "superseded" } // Codex can move focus during the reads above; the old setter's final predicate re-read exact focus and window (325–329). Audit PF4.
         let error = AXUIElementSetAttributeValue(target.input, kAXSelectedTextRangeAttribute as CFString, value)
         return error == .success ? "placed" : "refused-\(error.rawValue)" // Audit PF6: focus confirmation alone does not prove a caret.
     }

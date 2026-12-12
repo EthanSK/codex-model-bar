@@ -33,7 +33,9 @@ For local agent installs, follow the canonical [temporary-staging rule](/Users/e
 
 ## Use
 
-Clicking chat text focuses that pane's input, in the main or side chat. Buttons, links, direct input clicks and other editors keep their normal behaviour. Text highlights keep the existing capture allowance: 300 ms while Agent Flow is recording or returning the keyboard to its typing box, or 3 seconds while idle. A newer click, key, app switch or recording stop cancels stale focus work. Returning to Codex can restore its exact previous input once, without moving its caret or selection. The bar changes only native focus and the caret; it never pastes, sends, or reads draft/message text.
+Clicking chat text focuses that pane's input, in the main or side chat. On the first click on message text, Model Bar lets the macOS double-click interval finish so it can recognise a selection before moving the caret. Click directly in the input to type or paste immediately. Blank space keeps its usual timing. Buttons, links and other editors keep their normal behaviour.
+
+Highlights stay available for capture for 300 ms while Agent Flow is recording or returning the keyboard to its typing box, or 3 seconds while idle. A newer click, key, app switch or recording stop cancels pending focus work. Returning to Codex can restore its exact previous input once, without moving its caret or selection. The bar changes only native focus and the caret. It never pastes, sends or reads draft or message text.
 
 This native feature replaces the Codex part of Agent Flow's optional Focus Inspector. An existing helper must be relaunched with `--no-codex-focus` before Model Bar takes ownership; its Claude handling remains separate. The bar imports an existing pause/focus opt-out once into its own `focusInputOnChatClick` preference. Turn it on or off with **Click chat to focus its composer** in Settings or the right-click menu; off stops its click listener and cancels pending focus work. It uses no extra Python runtime and adds no paste-destination connection to Agent Flow.
 
