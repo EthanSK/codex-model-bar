@@ -1,10 +1,12 @@
-# Codex Model Bar
+# [Codex Model Bar](https://ethansk.github.io/codex-model-bar/)
 
 ![The Codex composer above the Model Bar, with GPT-6.2 Sol selected and Claude, Gemini 4 Neon, reasoning and speed controls visible](docs/assets/model-bar.png)
 
 Switch models, reasoning and response speed for the open chat from a slim toolbar beside Codex.
 
-[Download for macOS](https://github.com/EthanSK/codex-model-bar/releases/latest/download/CodexModelBar-macOS-universal.zip) · [Project page](https://ethansk.github.io/codex-model-bar/) · [Claude and Gemini 4 Neon setup](#claude-and-gemini-4-neon)
+[Download for macOS](https://github.com/EthanSK/codex-model-bar/releases/latest/download/CodexModelBar-macOS-universal.zip) · [Claude and Gemini 4 Neon setup](#claude-and-gemini-4-neon)
+
+To share the app, use <https://ethansk.github.io/codex-model-bar/>.
 
 ## Install
 
@@ -133,6 +135,10 @@ This button requires [H Chat](https://github.com/EthanSK/hello-chat) build 1054 
 - Source builds use your local signing identity. Public downloads pass Developer ID signing, Apple notarization and Sparkle feed signing before publication.
 
 ## Develop
+
+### Link preview
+
+The landing page and README use the full toolbar screenshot. Shared links use a separate 1200 × 630 illustration so the model names stay readable. Run `swift artwork/social-card.swift` from the repository root on macOS to refresh the PNG and the Open Graph and X tags in `docs/index.html`. Commit both generated changes with the artwork source.
 
 ### Curated model defaults
 
