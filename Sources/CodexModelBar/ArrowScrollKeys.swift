@@ -19,7 +19,6 @@ struct ArrowScrollKeys {
     private struct Press {
         let key: CGKeyCode
         var tier: ArrowScroll.Tier
-        var wasScrolling = false
         var releasedAt: CGEventTimestamp?
     }
     private static let maxLiftNanoseconds: CGEventTimestamp = 450_000_000
@@ -31,10 +30,7 @@ struct ArrowScrollKeys {
     // A HID release can arrive before the key-up callback. Save the reached
     // speed on either path, but only actual key-up starts the lift interval.
     mutating func releaseMotion() {
-        if let key = motion.key, previous?.key == key {
-            previous?.tier = motion.reachedTier
-            previous?.wasScrolling = motion.wasScrolling
-        }
+        if let key = motion.key, previous?.key == key { previous?.tier = motion.reachedTier }
         motion.release()
     }
 
@@ -73,17 +69,14 @@ struct ArrowScrollKeys {
             guard ArrowScroll.direction(key) != nil, ArrowScroll.matches(event.flags),
                   let admitted = start() else { previous = nil; return false }
             var tier: ArrowScroll.Tier = .normal
-            var resuming = false
             if admitted.continuesTarget, let previous, previous.key == key,
                let lift = previous.releasedAt, event.timestamp >= lift,
                event.timestamp - lift <= Self.maxLiftNanoseconds {
                 tier = previous.tier.next
-                resuming = previous.wasScrolling
             }
             previous = Press(key: key, tier: tier)
             claimed.insert(key)
-            motion.begin(key: key, at: admitted.time, tier: tier,
-                         accelerates: admitted.accelerates, resuming: resuming)
+            motion.begin(key: key, at: admitted.time, tier: tier, accelerates: admitted.accelerates)
             return true
         default:
             previous = nil

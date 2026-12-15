@@ -13,7 +13,7 @@ struct ArrowScroll {
     // Keep the same gentle tap even when Ethan wants faster base scrolling. — GPT-6.3 Astra
     private static let tapSpeed: Double = 240
     static let pointsPerSecond: Double = 720
-    /// Only held scrolling speeds up. Taps from rest keep their distance. — GPT-6.3 Astra
+    /// A re-press selects a fixed speed. The first press starts at 1×. — GPT-6.3 Astra
     struct Tier: Equatable {
         static let normal = Tier(multiplier: 1)
         let multiplier: Double
@@ -35,10 +35,6 @@ struct ArrowScroll {
     private var acceleratingTime: Double { accelerates ? max(0, elapsed - 0.75) : 0 }
     var reachedTier: Tier { tier.raised(by: acceleratingTime) }
     private var delivered: Int32 = 0
-    private var resuming = false
-    // A sequence of taps can earn a higher tier without ever having scrolled
-    // beyond a tap. Only carry motion after a real hold. — GPT-6.3 Astra
-    var wasScrolling: Bool { delivered > Self.tapDistance || (resuming && delivered > 0) }
 
     static func matches(_ flags: CGEventFlags) -> Bool {
         flags.contains([.maskCommand, leftCommand])
@@ -58,29 +54,25 @@ struct ArrowScroll {
         }
     }
 
-    mutating func begin(key: CGKeyCode, at now: TimeInterval, tier: Tier = .normal,
-                        accelerates: Bool = true, resuming: Bool = false) {
+    mutating func begin(key: CGKeyCode, at now: TimeInterval, tier: Tier = .normal, accelerates: Bool = true) {
         self = ArrowScroll()
         guard Self.direction(key) != nil else { return }
         self.key = key
         self.tier = tier
-        self.accelerates = accelerates
-        self.resuming = resuming
+        self.accelerates = accelerates && tier == .normal
         last = now
     }
 
     mutating func release() {
-        if delivered >= Self.tapDistance || wasScrolling { key = nil }
-        else {
-            resuming = false // Released before the first resumed frame. Keep the small tap.
-            finishing = true
-        }
+        if delivered >= Self.tapDistance || (tier != .normal && delivered > 0) { key = nil }
+        else { finishing = true }
     }
 
-    mutating func step(at now: TimeInterval) -> Int32? {
-        guard let key, let sign = Self.direction(key), now > last else { return nil }
-        elapsed += min(now - last, 1.0 / 30)
-        last = now
+    // Ethan wants acceleration on the first press only. Even a re-press
+    // during the first tap selects a steady speed immediately. A key already
+    // released before its first frame still finishes as a small tap. — GPT-6.3 Astra
+    private var distance: Double {
+        if tier != .normal && !finishing { return Self.pointsPerSecond * tier.multiplier * elapsed }
         // Integrate a short acceleration ramp so the speed is independent of refresh rate.
         func travelTime(_ duration: TimeInterval, ramp: TimeInterval) -> Double {
             let time = min(duration, ramp)
@@ -89,16 +81,20 @@ struct ArrowScroll {
         let ramp = 0.06
         let tapTime = Double(Self.tapDistance) / Self.tapSpeed + ramp / 2
         let held = max(0, elapsed - tapTime)
-        let extraSpeed = Self.pointsPerSecond * tier.multiplier - Self.tapSpeed
+        let extraSpeed = Self.pointsPerSecond - Self.tapSpeed
         // Add one base speed per second until the shared ceiling, then coast.
         // Integrate over the clamped frame clock so a stall never causes a jump.
         let accelerating = min(acceleratingTime, Tier.ceiling - tier.multiplier)
         let gain = accelerating * (acceleratingTime - accelerating / 2)
-        // Ethan's brief lift resumes at the new scroll speed on the first frame.
-        // Only ease in from rest. The time spent lifted never adds distance. — GPT-6.3 Astra
-        let base = resuming ? Self.pointsPerSecond * tier.multiplier * elapsed
-            : Self.tapSpeed * travelTime(elapsed, ramp: ramp) + extraSpeed * travelTime(held, ramp: 0.12)
-        let distance = base + Self.pointsPerSecond * gain
+        return Self.tapSpeed * travelTime(elapsed, ramp: ramp)
+            + extraSpeed * travelTime(held, ramp: 0.12)
+            + Self.pointsPerSecond * gain
+    }
+
+    mutating func step(at now: TimeInterval) -> Int32? {
+        guard let key, let sign = Self.direction(key), now > last else { return nil }
+        elapsed += min(now - last, 1.0 / 30)
+        last = now
         var next = Int32(distance.rounded())
         if finishing {
             // Ease the final few points of a tap. Releasing a sustained hold stops immediately.
