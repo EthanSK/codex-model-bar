@@ -49,16 +49,23 @@ import CodexModelBarCore
         defer { defaults.removePersistentDomain(forName: suite) }
         let owner = ArrowScrollController(defaults: defaults)
         let model = ModelBarSettingsModel(read: {
-            .init(arrowScroll: owner.enabled, fasterArrowHolds: owner.tiersEnabled)
+            .init(arrowScroll: owner.enabled, fasterArrowHolds: owner.tiersEnabled, accelerateArrowHolds: owner.accelerates)
         }, perform: { action in
             switch action {
             case let .fasterArrowHolds(value): owner.tiersEnabled = value
+            case let .accelerateArrowHolds(value): owner.accelerates = value
             case let .arrowScroll(value): owner.enabled = value
             default: XCTFail("Unexpected action")
             }
         })
         XCTAssertTrue(model.snapshot.fasterArrowHolds)
+        XCTAssertTrue(model.snapshot.accelerateArrowHolds)
+        model.send(.accelerateArrowHolds(false))
+        XCTAssertTrue(model.snapshot.fasterArrowHolds)
+        XCTAssertFalse(ArrowScrollController(defaults: defaults).accelerates)
+        model.send(.accelerateArrowHolds(true))
         model.send(.fasterArrowHolds(false))
+        XCTAssertTrue(model.snapshot.accelerateArrowHolds)
         XCTAssertTrue(model.snapshot.arrowScroll)
         model.send(.arrowScroll(false))
         model.send(.arrowScroll(true))

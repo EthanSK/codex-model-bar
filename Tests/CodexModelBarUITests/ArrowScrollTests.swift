@@ -31,7 +31,7 @@ final class ArrowScrollTests: XCTestCase {
     func testSessionCannotRedirectToAnotherPaneWindowOrKeyboardOwner() {
         let a = AXUIElementCreateApplication(1), b = AXUIElementCreateApplication(2)
         func target(_ input: AXUIElement, _ region: AXUIElement, _ recipient: pid_t, _ id: CGWindowID) -> ArrowScrollTarget {
-            ArrowScrollTarget(input: input, region: region, point: .zero, recipient: recipient, window: id, bounds: window)
+            ArrowScrollTarget(input: input, region: region, points: [.zero], recipient: recipient, window: id, bounds: window)
         }
         for recipient: pid_t in [1, 2] {
             let original = target(a, a, recipient, 90)
@@ -48,21 +48,21 @@ final class ArrowScrollTests: XCTestCase {
             for key: CGKeyCode in [125, 126] {
                 var motion = ArrowScroll()
                 let sign: Int32 = key == 126 ? 1 : -1
-                motion.begin(key: key, at: 0)
+                motion.begin(key: key, at: 0, accelerates: false)
                 XCTAssertNil(motion.step(at: 0))
                 var total: Int32 = 0
                 for frame in 1...rate {
                     let step = motion.step(at: Double(frame) / Double(rate)) ?? 0
-                    XCTAssertTrue((0...7).contains(sign * step))
+                    XCTAssertTrue((0...8).contains(sign * step))
                     if frame == 1 { XCTAssertLessThanOrEqual(abs(step), rate == 30 ? 2 : 1) }
                     total += step
                 }
-                XCTAssertEqual(Double(total), 194 * Double(sign), accuracy: 1)
+                XCTAssertEqual(Double(total), 232.8 * Double(sign), accuracy: 1)
                 motion.release()
                 XCTAssertNil(motion.step(at: 3))
                 motion.begin(key: key == 125 ? 126 : 125, at: 4)
                 XCTAssertEqual(motion.step(at: 10), -sign * 2)
-                XCTAssertLessThanOrEqual(abs(motion.step(at: 12) ?? 0), 7)
+                XCTAssertLessThanOrEqual(abs(motion.step(at: 12) ?? 0), 8)
             }
         }
     }
@@ -129,14 +129,14 @@ final class ArrowScrollTests: XCTestCase {
     @discardableResult
     private func feed(_ keys: inout ArrowScrollKeys, _ type: CGEventType, at ms: UInt64,
                       key: CGKeyCode = 125, flags: CGEventFlags? = nil, repeated: Bool = false,
-                      sameTarget: Bool = true, admitted: Bool = true) throws -> Bool {
+                      sameTarget: Bool = true, admitted: Bool = true, accelerates: Bool = true) throws -> Bool {
         let event = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: type == .keyDown))
         event.flags = flags ?? left
         event.timestamp = ms * 1_000_000
         event.setIntegerValueField(.keyboardEventAutorepeat, value: repeated ? 1 : 0)
         return keys.handle(type, event) {
             XCTAssertFalse(repeated)
-            return admitted ? .init(time: Double(ms) / 1000, continuesTarget: sameTarget) : nil
+            return admitted ? .init(time: Double(ms) / 1000, continuesTarget: sameTarget, accelerates: accelerates) : nil
         }
     }
 
@@ -145,8 +145,8 @@ final class ArrowScrollTests: XCTestCase {
             var keys = ArrowScrollKeys()
             var ms: UInt64 = 100
             for index in 0...12 {
-                XCTAssertTrue(try feed(&keys, .keyDown, at: ms, key: key))
-                let expected = min(5, 1 + 0.5 * Double(index))
+                XCTAssertTrue(try feed(&keys, .keyDown, at: ms, key: key, accelerates: false))
+                let expected = min(9, 1 + Double(index))
                 XCTAssertEqual(keys.motion.tier.multiplier, expected)
                 if index >= 2 {
                     for frame in 1...120 {
@@ -174,7 +174,7 @@ final class ArrowScrollTests: XCTestCase {
             try feed(&keys, .keyDown, at: 100)
             try feed(&keys, .keyUp, at: 180)
             try feed(&keys, .keyDown, at: 240)
-            XCTAssertEqual(keys.motion.tier.multiplier, 1.5)
+            XCTAssertEqual(keys.motion.tier.multiplier, 2)
             if interruption != "no lift" { try feed(&keys, .keyUp, at: 290) }
             switch interruption {
             case "command": try feed(&keys, .flagsChanged, at: 315, flags: [])
@@ -195,16 +195,16 @@ final class ArrowScrollTests: XCTestCase {
             for key: CGKeyCode in [125, 126] {
                 for rate in [30, 60, 120] {
                     var motion = ArrowScroll()
-                    motion.begin(key: key, at: 0, tier: tier)
+                    motion.begin(key: key, at: 0, tier: tier, accelerates: false)
                     XCTAssertNil(motion.step(at: 0))
                     var travel: Int32 = 0
                     for frame in 1...(2 * rate) {
                         let step = abs(motion.step(at: Double(frame) / Double(rate)) ?? 0)
                         if frame == 1 { XCTAssertLessThanOrEqual(step, 2) }
-                        XCTAssertLessThanOrEqual(step, Int32(ceil(1000.0 / Double(rate))))
+                        XCTAssertLessThanOrEqual(step, Int32(ceil(2160.0 / Double(rate))))
                         if frame > rate { travel += step }
                     }
-                    XCTAssertEqual(Double(travel), 200 + 100 * Double(index), accuracy: 1)
+                    XCTAssertEqual(Double(travel), 240 * Double(index + 1), accuracy: 1)
                     motion.release()
                     XCTAssertNil(motion.step(at: 2.1))
                     motion.begin(key: key, at: 3, tier: tier)
@@ -218,22 +218,107 @@ final class ArrowScrollTests: XCTestCase {
         }
     }
 
+    // Ethan wants to feel the second press, even on a short read. — GPT-6.3 Astra
+    func testShortRepeatedHoldsMakeAnImmediateDifferenceAfterTheTapRamp() {
+        var tier = ArrowScroll.Tier.normal
+        for distance: Int32 in [89, 143, 198, 252] {
+            var motion = ArrowScroll()
+            motion.begin(key: 126, at: 0, tier: tier)
+            var total: Int32 = 0
+            for frame in 1...24 {
+                total += motion.step(at: Double(frame) / 60) ?? 0
+                if frame == 6 { XCTAssertEqual(total, 17) }
+            }
+            XCTAssertEqual(total, distance)
+            tier = tier.next
+        }
+    }
+
+    func testHoldAcceleratesAfterReadingIntervalAndCoastsWithoutCatchUp() {
+        for rate in [30, 60, 120] {
+            for key: CGKeyCode in [125, 126] {
+                var motion = ArrowScroll()
+                motion.begin(key: key, at: 0)
+                var distance = 0
+                for frame in 1...(rate * 11) {
+                    let t = Double(frame) / Double(rate)
+                    let step = abs(Int(motion.step(at: t) ?? 0))
+                    XCTAssertLessThanOrEqual(step, 2160 / rate)
+                    distance += step
+                    if t == 0.5 { XCTAssertEqual(distance, 113) }
+                    if t == 2 { XCTAssertEqual(motion.reachedTier.multiplier, 2.25, accuracy: 0.001) }
+                    if t >= 9 { XCTAssertEqual(step, 2160 / rate) }
+                }
+                XCTAssertEqual(motion.reachedTier.multiplier, 9)
+                XCTAssertLessThanOrEqual(abs(motion.step(at: 100) ?? 0), 72)
+                motion.release()
+                XCTAssertNil(motion.step(at: 101))
+            }
+        }
+    }
+
+    func testQuickLiftBoostsFromReachedSpeedWithEitherKeyUpOrdering() throws {
+        for earlyRelease in [false, true] {
+            var keys = ArrowScrollKeys()
+            try feed(&keys, .keyDown, at: 0)
+            for frame in 1...120 { _ = keys.motion.step(at: Double(frame) / 60) }
+            if earlyRelease {
+                keys.releaseMotion()
+                keys.motion = ArrowScroll()
+            }
+            try feed(&keys, .keyUp, at: 2010)
+            try feed(&keys, .keyDown, at: 2310)
+            XCTAssertEqual(keys.motion.tier.multiplier, 3.25, accuracy: 0.001)
+            try feed(&keys, .keyUp, at: 2350)
+            try feed(&keys, .keyDown, at: 2900)
+            XCTAssertEqual(keys.motion.tier, .normal)
+        }
+    }
+
     func testScrollListenerNeverReceivesMouseOrSelectionEvents() {
         let expected = [CGEventType.keyDown, .keyUp, .flagsChanged]
             .reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
         XCTAssertEqual(ArrowScrollKeys.mask, expected)
     }
 
+    func testTallSummaryPanelCannotTakeTheConversationWheel() throws {
+        // Actual failed layout, in window-relative points. Only the structures matter.
+        let bounds = CGRect(x: 0, y: 0, width: 1719, height: 1177)
+        let pane = CGRect(x: 370, y: 0, width: 1349, height: 1177)
+        let input = CGRect(x: 534, y: 1077, width: 713, height: 40)
+        let summary = CGRect(x: 1411, y: 50, width: 308, height: 944)
+        let rail = CGRect(x: 386, y: 0, width: 36, height: 1177)
+        XCTAssertTrue(summary.contains(CGPoint(x: pane.maxX - 20, y: input.minY / 2)))
+        let points = ArrowScroll.anchors(window: bounds, pane: pane, input: input)
+        let p = try XCTUnwrap(points.first)
+        XCTAssertEqual(p.x, 1263)
+        XCTAssertTrue(points.allSatisfy { pane.contains($0) && !rail.contains($0) && !summary.contains($0) })
+        var aim = ArrowScroll.Aim()
+        XCTAssertEqual(aim.check(points, at: 0, revalidate: false) { _ in false }, .pending)
+        XCTAssertEqual(aim.check(points, at: 0.04, revalidate: false) { $0 == p }, .verified(p))
+        XCTAssertEqual(aim.check(points, at: 0.06, revalidate: false) { _ in XCTFail(); return false }, .verified(p))
+        // A panel appears during the hold. No unconfirmed wheel event may be posted.
+        XCTAssertEqual(aim.check(points, at: 0.1, revalidate: true) { _ in false }, .pending)
+        XCTAssertEqual(aim.check(points, at: 0.16, revalidate: false) { _ in false }, .pending)
+        XCTAssertEqual(aim.check(points, at: 0.18, revalidate: false) { $0 != p }, .verified(points[1]))
+        var blocked = ArrowScroll.Aim()
+        for frame in 0...20 {
+            let result = blocked.check(points, at: Double(frame) / 60, revalidate: false) { _ in false }
+            if case .verified = result { XCTFail("No point is inside the transcript") }
+            if frame == 20 { XCTAssertEqual(result, .blocked) }
+        }
+    }
+
     func testMainAndSideAnchorsStayAboveDraftAndWithinSamePane() throws {
         for pane in [CGRect(x: -1400, y: -365, width: 820, height: 945),
                      CGRect(x: -580, y: -365, width: 480, height: 945)] {
             let input = CGRect(x: pane.minX + 24, y: 476, width: pane.width - 48, height: 42)
-            let point = try XCTUnwrap(ArrowScroll.anchor(window: window, pane: pane, input: input))
+            let point = try XCTUnwrap(ArrowScroll.anchors(window: window, pane: pane, input: input).first)
             XCTAssertTrue(pane.contains(point))
             XCTAssertLessThan(point.y, input.minY)
-            XCTAssertNil(ArrowScroll.anchor(window: window, pane: pane, input: input.offsetBy(dx: 910, dy: 0)))
-            XCTAssertNil(ArrowScroll.anchor(window: window, pane: pane, input: input.offsetBy(dx: 0, dy: -800)))
-            XCTAssertNil(ArrowScroll.anchor(window: .zero, pane: pane, input: input))
+            XCTAssertTrue(ArrowScroll.anchors(window: window, pane: pane, input: input.offsetBy(dx: 910, dy: 0)).isEmpty)
+            XCTAssertTrue(ArrowScroll.anchors(window: window, pane: pane, input: input.offsetBy(dx: 0, dy: -800)).isEmpty)
+            XCTAssertTrue(ArrowScroll.anchors(window: .zero, pane: pane, input: input).isEmpty)
         }
     }
 

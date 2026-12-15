@@ -7,15 +7,19 @@ struct ArrowScroll {
     static let title = "Scroll the chat with left ⌘ + ↑ or ↓"
     static let preference = "scrollChatWithLeftCommand"
     static let tiersPreference = "speedUpRepeatedArrowHolds"
+    static let accelerationPreference = "accelerateHeldArrows"
     static let leftCommand = CGEventFlags(rawValue: 0x8) // NX_DEVICELCMDKEYMASK
     static let tapDistance: Int32 = 20
-    static let pointsPerSecond: Double = 200
+    static let pointsPerSecond: Double = 240
     /// Only the held part speeds up. A quick tap always travels the same distance. — GPT-6.3 Astra
     struct Tier: Equatable {
         static let normal = Tier(multiplier: 1)
         let multiplier: Double
         private init(multiplier: Double) { self.multiplier = multiplier }
-        var next: Self { Tier(multiplier: min(5, multiplier + 0.5)) }
+        // One full base speed per lift keeps the second and third holds distinct. — GPT-6.3 Astra
+        static let ceiling: Double = 9
+        var next: Self { raised(by: 1) }
+        func raised(by amount: Double) -> Self { Tier(multiplier: min(Self.ceiling, multiplier + amount)) }
     }
 
     private(set) var tier: Tier = .normal
@@ -23,6 +27,11 @@ struct ArrowScroll {
     private(set) var finishing = false
     private var last: TimeInterval = 0
     private var elapsed: TimeInterval = 0
+    private var accelerates = false
+    // Leave time to read a line before speeding up. A short lift keeps the
+    // speed already earned over a long hold. — GPT-6.3 Astra
+    private var acceleratingTime: Double { accelerates ? max(0, elapsed - 0.75) : 0 }
+    var reachedTier: Tier { tier.raised(by: acceleratingTime) }
     private var delivered: Int32 = 0
 
     static func matches(_ flags: CGEventFlags) -> Bool {
@@ -43,11 +52,12 @@ struct ArrowScroll {
         }
     }
 
-    mutating func begin(key: CGKeyCode, at now: TimeInterval, tier: Tier = .normal) {
+    mutating func begin(key: CGKeyCode, at now: TimeInterval, tier: Tier = .normal, accelerates: Bool = true) {
         self = ArrowScroll()
         guard Self.direction(key) != nil else { return }
         self.key = key
         self.tier = tier
+        self.accelerates = accelerates
         last = now
     }
 
@@ -69,7 +79,11 @@ struct ArrowScroll {
         let tapTime = Double(Self.tapDistance) / Self.pointsPerSecond + ramp / 2
         let held = max(0, elapsed - tapTime)
         let extra = (tier.multiplier - 1) * travelTime(held, ramp: 0.12)
-        let distance = Self.pointsPerSecond * (travelTime(elapsed, ramp: ramp) + extra)
+        // Add one base speed per second until the shared ceiling, then coast.
+        // Integrate over the clamped frame clock so a stall never causes a jump.
+        let accelerating = min(acceleratingTime, Tier.ceiling - tier.multiplier)
+        let gain = accelerating * (acceleratingTime - accelerating / 2)
+        let distance = Self.pointsPerSecond * (travelTime(elapsed, ramp: ramp) + extra + gain)
         var next = Int32(distance.rounded())
         if finishing {
             // Ease the final few points of a tap. Releasing a sustained hold stops immediately.
@@ -81,13 +95,49 @@ struct ArrowScroll {
         return points == 0 ? nil : sign * points
     }
 
-    /// Stay inside this Conversation's right margin, away from the draft, sidebar,
-    /// nested code blocks and adjacent chats. Coordinates are AX/Quartz points. — GPT-6.3 Astra
-    static func anchor(window: CGRect, pane: CGRect, input: CGRect) -> CGPoint? {
+    /// A tall summary panel can cover the entire right margin. Prefer the gutter
+    /// between the message rail and transcript, and check the actual hit before
+    /// sending any wheel events. Found with Claude Fable 5.2 and fixed by GPT-6.3 Astra.
+    static func anchors(window: CGRect, pane: CGRect, input: CGRect) -> [CGPoint] {
         guard PaneClickFocus.isInside(pane, outer: window), pane.width >= 120,
               !input.isEmpty, pane.contains(CGPoint(x: input.midX, y: input.midY)),
-              input.minY - pane.minY >= 100 else { return nil }
-        return CGPoint(x: pane.maxX - 20, y: (pane.minY + input.minY) / 2)
+              input.minY - pane.minY >= 100 else { return [] }
+        let y = (pane.minY + input.minY) / 2
+        var columns = [min(pane.maxX - 20, input.maxX + 16)]
+        if input.minX - pane.minX >= 80 { columns.append(input.minX - 16) }
+        // Narrow panes may have no spare gutter.
+        columns.append(pane.minX + pane.width / 3)
+        return columns.map { CGPoint(x: $0, y: y) }.filter { pane.contains($0) && window.contains($0) }
+    }
+
+    /// Chromium can return the window before it resolves the element at a new point.
+    /// Give each column a few animation frames without blocking the key callback.
+    struct Aim {
+        enum Result: Equatable { case pending, verified(CGPoint), blocked }
+        private var index = 0
+        private var firstCheck: TimeInterval?
+        private var confirmed: CGPoint?
+
+        mutating func check(_ points: [CGPoint], at now: TimeInterval, revalidate: Bool,
+                            hitsConversation: (CGPoint) -> Bool) -> Result {
+            if let confirmed, !revalidate { return .verified(confirmed) }
+            confirmed = nil
+            guard points.indices.contains(index) else { return .blocked }
+            let point = points[index]
+            if hitsConversation(point) {
+                firstCheck = nil
+                confirmed = point
+                return .verified(point)
+            }
+            if let firstCheck, now - firstCheck >= 0.05 {
+                self.firstCheck = nil
+                index += 1
+                if index == points.count { return .blocked }
+            } else if firstCheck == nil {
+                firstCheck = now
+            }
+            return .pending
+        }
     }
 
     /// A wheel event carries its own destination and no keyboard modifiers.

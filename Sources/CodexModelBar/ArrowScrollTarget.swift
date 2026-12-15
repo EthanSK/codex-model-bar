@@ -14,7 +14,7 @@ struct ArrowScrollTarget {
 
     let input: AXUIElement
     let region: AXUIElement
-    let point: CGPoint
+    let points: [CGPoint]
     let recipient: pid_t
     let window: CGWindowID
     let bounds: CGRect
@@ -64,10 +64,10 @@ struct ArrowScrollTarget {
             guard let next = node, reader.live(next), !CFEqual(next, window) else { return nil }
             if reader.string(next, kAXSubroleAttribute) == "AXLandmarkRegion",
                reader.string(next, kAXDescriptionAttribute) == "Conversation" {
-                guard let pane = reader.frame(next),
-                      let point = ArrowScroll.anchor(window: frame, pane: pane, input: inputFrame),
-                      ProcessInfo.processInfo.systemUptime < deadline else { return nil }
-                return Self(input: input, region: next, point: point, recipient: recipient, window: context.window, bounds: context.bounds)
+                guard let pane = reader.frame(next), ProcessInfo.processInfo.systemUptime < deadline else { return nil }
+                let points = ArrowScroll.anchors(window: frame, pane: pane, input: inputFrame)
+                guard !points.isEmpty else { return nil }
+                return Self(input: input, region: next, points: points, recipient: recipient, window: context.window, bounds: context.bounds)
             }
             node = reader.element(next, kAXParentAttribute)
         }
@@ -75,8 +75,13 @@ struct ArrowScrollTarget {
     }
 
     func matches(_ target: Self) -> Bool {
-        window == target.window && bounds == target.bounds && recipient == target.recipient && point == target.point
+        window == target.window && bounds == target.bounds && recipient == target.recipient && points == target.points
             && CFEqual(input, target.input) && CFEqual(region, target.region)
+    }
+
+    func hitsConversation(_ point: CGPoint, pid: pid_t) -> Bool {
+        let reader = Reader(deadline: ProcessInfo.processInfo.systemUptime + 0.015)
+        return reader.hitsConversation(point, app: AXUIElementCreateApplication(pid), region: region)
     }
 
     /// Bound the walk as well as each AX request, including Chromium stalls. — GPT-6.3 Astra
@@ -98,6 +103,23 @@ struct ArrowScrollTarget {
 
         func frame(_ node: AXUIElement) -> CGRect? {
             live(node) ? CodexWindowTracker.axFrame(node) : nil
+        }
+
+        /// Ask the same app that receives the wheel. A floating Agent Flow
+        /// editor can cover part of the window without receiving the wheel.
+        /// Never rely on a panel name, chat title or transcript text. — GPT-6.3 Astra
+        func hitsConversation(_ point: CGPoint, app: AXUIElement, region: AXUIElement) -> Bool {
+            var hit: AXUIElement?
+            guard live(app), AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success
+            else { return false }
+            for _ in 0..<48 {
+                guard let node = hit else { break }
+                if CFEqual(node, region) { return true }
+                let role = string(node, kAXRoleAttribute)
+                if role.isEmpty || role == "AXWindow" || role == "AXWebArea" || role == "AXScrollArea" { break }
+                hit = element(node, kAXParentAttribute)
+            }
+            return false
         }
     }
 }

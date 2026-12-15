@@ -35,9 +35,9 @@ For local agent installs, follow the canonical [temporary-staging rule](/Users/e
 
 ## Use
 
-**Scroll the focused chat** with left ⌘ + ↑ or ↓. Tap to move a little. Hold to ease into a steady scroll, then release either key to stop. The pointer can stay anywhere. This also works when Agent Flow’s typing box has the keyboard and the Codex composer is still focused in its pane.
+**Scroll the focused chat** with left ⌘ + ↑ or ↓. Tap to move a little. Hold to start smoothly. After ¾ of a second, scrolling gradually speeds up to 9×. Release either key to stop. The pointer can stay anywhere. This also works when Agent Flow’s typing box has the keyboard and the Codex composer is still focused in its pane.
 
-**To speed up**, keep left ⌘ down. Lift the arrow and press it again within 450 ms, even after a long hold. Hold the last press to scroll faster. Each quick re-press adds ½× speed, from 1× up to 5×. For example, press twice and hold for 1½× or three times and hold for 2×. A pause, a direction change or releasing left ⌘ starts over. For one steady speed, turn off **Scroll faster on repeated presses** in Settings → General.
+**To speed up**, keep left ⌘ down. Lift the arrow and press it again within 450 ms, even after a long hold. Hold the last press to scroll faster. Each quick re-press adds one step to the speed you reached, up to 9×. Quick taps still move the same small distance. A pause, a direction change or releasing left ⌘ starts over. Settings → General lets you turn off **Scroll faster as you hold the arrow** and **Scroll faster on repeated presses** separately. Turn both off for one steady speed.
 
 Plain arrows still navigate message history. While this shortcut is on, left ⌘ + ↑ or ↓ scrolls instead of moving to the start or end of a draft. Use right ⌘ for the usual Mac shortcut, or turn off **Scroll the chat with left ⌘ + ↑ or ↓** in Settings → General or the toolbar’s right-click menu.
 

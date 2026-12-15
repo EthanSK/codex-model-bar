@@ -17,13 +17,14 @@ struct ModelBarSettingsSnapshot: Equatable {
     var hasPaneClickFocus = false
     var arrowScroll = true
     var fasterArrowHolds = true
+    var accelerateArrowHolds = true
 }
 
 /// Settings actions deliberately exclude model selection, speed changes, draft editing and Send. — GPT-6.1 Sol
 enum ModelBarSettingsAction: Equatable {
     case showModel(String, Bool)
     case refreshModels, setupClaude, setupGemini
-    case arrowScroll(Bool), fasterArrowHolds(Bool)
+    case arrowScroll(Bool), fasterArrowHolds(Bool), accelerateArrowHolds(Bool)
     case showOutline(Bool), outlineColor(ComposerOutlineStyle.Color)
     case outlineThickness(ComposerOutlineStyle.Thickness), outlineGlow(Bool)
     case checkForUpdates, automaticChecks(Bool), automaticDownloads(Bool), openAtLogin(Bool), focusInputOnChatClick(Bool)
@@ -148,9 +149,12 @@ private struct ModelBarSettingsView: View {
                 Toggle(ArrowScroll.title, isOn: binding(\.arrowScroll, action: ModelBarSettingsAction.arrowScroll))
                     .disabled(!settings.snapshot.hasPaneClickFocus)
                     .help("Tap to scroll a little or hold to keep scrolling. Turn off to jump to the start or end of your draft instead.")
+                Toggle("Scroll faster as you hold the arrow", isOn: binding(\.accelerateArrowHolds, action: ModelBarSettingsAction.accelerateArrowHolds))
+                    .disabled(!settings.snapshot.hasPaneClickFocus || !settings.snapshot.arrowScroll)
+                    .help("After a short hold, scrolling gradually speeds up to 9×. Release the arrow to stop.")
                 Toggle("Scroll faster on repeated presses", isOn: binding(\.fasterArrowHolds, action: ModelBarSettingsAction.fasterArrowHolds))
                     .disabled(!settings.snapshot.hasPaneClickFocus || !settings.snapshot.arrowScroll)
-                    .help("Keep left ⌘ down. Lift the arrow briefly, then hold it again to add ½× speed, up to 5×. Pause or change direction to start over.")
+                    .help("Keep left ⌘ down. Briefly lift and hold the arrow again to go one step faster, up to 9×. Pause or change direction to start over.")
             }
             SwiftUI.Section("Updates") {
                 Toggle("Check for updates automatically", isOn: binding(\.checksAutomatically, action: ModelBarSettingsAction.automaticChecks))

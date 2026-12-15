@@ -11,13 +11,14 @@ struct ArrowScrollKeys {
     struct Start {
         let time: TimeInterval
         let continuesTarget: Bool
+        var accelerates: Bool = true
     }
 
     // Measure the gap after lifting the arrow, even after a long hold. Hardware
     // timestamps keep Accessibility latency and key repeat out of the rhythm. — GPT-6.3 Astra
     private struct Press {
         let key: CGKeyCode
-        let tier: ArrowScroll.Tier
+        var tier: ArrowScroll.Tier
         var releasedAt: CGEventTimestamp?
     }
     private static let maxLiftNanoseconds: CGEventTimestamp = 450_000_000
@@ -25,6 +26,13 @@ struct ArrowScrollKeys {
     var canContinue: Bool { previous != nil }
     private var claimed = Set<CGKeyCode>()
     var motion = ArrowScroll()
+
+    // A HID release can arrive before the key-up callback. Save the reached
+    // speed on either path, but only actual key-up starts the lift interval.
+    mutating func releaseMotion() {
+        if let key = motion.key, previous?.key == key { previous?.tier = motion.reachedTier }
+        motion.release()
+    }
 
     mutating func handle(_ type: CGEventType, _ event: CGEvent, start: () -> Start?) -> Bool {
         switch type {
@@ -46,7 +54,7 @@ struct ArrowScrollKeys {
             if type == .keyUp {
                 guard claimed.remove(key) != nil else { return false }
                 if previous?.key == key { previous?.releasedAt = event.timestamp }
-                if motion.key == key { motion.release() }
+                if motion.key == key { releaseMotion() }
                 return true
             }
             if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 {
@@ -68,7 +76,7 @@ struct ArrowScrollKeys {
             }
             previous = Press(key: key, tier: tier)
             claimed.insert(key)
-            motion.begin(key: key, at: admitted.time, tier: tier)
+            motion.begin(key: key, at: admitted.time, tier: tier, accelerates: admitted.accelerates)
             return true
         default:
             previous = nil
