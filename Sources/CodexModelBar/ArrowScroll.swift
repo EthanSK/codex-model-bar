@@ -18,9 +18,10 @@ struct ArrowScroll {
         static let normal = Tier(multiplier: 1)
         let multiplier: Double
         private init(multiplier: Double) { self.multiplier = multiplier }
-        // One full base speed per lift keeps the second and third holds distinct. — GPT-6.3 Astra
         static let ceiling: Double = 9
-        var next: Self { raised(by: 1) }
+        // Ethan wants a faster double-press. Start at 2.5× or one step above
+        // the speed already reached, whichever is faster. — GPT-6.3 Astra
+        var next: Self { raised(by: max(1, 2.5 - multiplier)) }
         func raised(by amount: Double) -> Self { Tier(multiplier: min(Self.ceiling, multiplier + amount)) }
     }
 
