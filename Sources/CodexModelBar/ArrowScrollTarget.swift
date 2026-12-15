@@ -19,11 +19,12 @@ struct ArrowScrollTarget {
     let window: CGWindowID
     let bounds: CGRect
 
-    static func resolve(_ context: Context, recipient: pid_t) -> Self? {
+    static func resolve(_ context: Context) -> Self? {
         let deadline = ProcessInfo.processInfo.systemUptime + 0.06
         let reader = Reader(deadline: deadline)
-        // The per-process event tap already identifies the keyboard recipient.
-        // Setting an AX timeout on the system-wide element would affect all controls.
+        // Nonactivating panels can own the keyboard while Codex stays frontmost.
+        // Never infer the recipient from the foreground app. — GPT-6.3 Astra
+        guard let recipient = AX.keyboardOwnerPID() else { return nil }
         if recipient != context.pid {
             guard recipient == context.flowPID,
                   let editor = reader.element(AXUIElementCreateApplication(recipient), kAXFocusedUIElementAttribute),

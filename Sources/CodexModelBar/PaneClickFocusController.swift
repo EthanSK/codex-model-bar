@@ -30,6 +30,18 @@ final class PaneClickFocusController {
         let selectedAt: TimeInterval
         var confirmed = false
 
+        // Agent Flow publishes transitions, not a startup snapshot. If the bar
+        // launched mid-session, only an exact live gesture receipt can end the
+        // idle allowance early. Never infer a session or grant any later gesture.
+        // Found and fixed by GPT-6.3 Astra.
+        static func eligible(_ flow: PaneClickFocus.FlowActivity) -> Bool {
+            flow.isActive || flow.epoch == 0
+        }
+
+        static func allowsEarlyFocus(active: Bool, epoch: UInt, confirmed: Bool, running: @autoclosure () -> Bool) -> Bool {
+            confirmed && (active || (epoch == 0 && running()))
+        }
+
         func matches(_ info: [AnyHashable: Any]?) -> Bool {
             guard info?["version"] as? Int == 1, info?["sourcePID"] as? Int == Int(pid),
                   let time = info?["selectedAt"] as? Double else { return false }
@@ -81,8 +93,8 @@ final class PaneClickFocusController {
             released + (clickCount == 2 ? PaneClickFocus.activeHighlightDelay : 0)
         }
 
-        func captureDeadline(until: TimeInterval, active: Bool, confirmed: Bool) -> TimeInterval {
-            guard highlight, active, confirmed, let releasedAt else { return until }
+        func captureDeadline(until: TimeInterval, active: Bool, confirmed: Bool, epoch: UInt = 0, running: @autoclosure () -> Bool = false) -> TimeInterval {
+            guard highlight, let releasedAt, Capture.allowsEarlyFocus(active: active, epoch: epoch, confirmed: confirmed, running: running()) else { return until }
             return min(until, gestureEnd(releasedAt))
         }
 
@@ -252,7 +264,7 @@ final class PaneClickFocusController {
                               clickCount: event.clickCount, dragPoints: hypot(point.x - down.point.x, point.y - down.point.y),
                               flowStopRevision: nil, pressedAt: down.timestamp,
                               releasedAt: Request.pressTime(timestamp: event.timestamp, receivedAt: uptime))
-        if request.highlight, flow.isActive, event.timestamp > 0, event.timestamp <= uptime {
+        if request.highlight, Capture.eligible(flow), event.timestamp > 0, event.timestamp <= uptime {
             capture = Capture(pid: request.pid, selectedAt: Date().timeIntervalSince1970 + event.timestamp - uptime)
         }
         Log.info("pane-focus phase=click request=\(request.revision) highlight=\(request.highlight) click-count=\(request.clickCount)")
@@ -317,7 +329,7 @@ final class PaneClickFocusController {
             Log.info("pane-focus phase=planned request=\(request.revision) from=\(focus.proof.pane ?? "unknown") pane=\(plan.pane) highlight=\(request.highlight) delay-ms=\(delayMS) first-text=\(admitted.firstTextClick) initial-editor=\(editor)")
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.isCurrent(admitted) else { return }
-                if admitted.highlight, baseline.running, !baseline.active, self.flowEpoch == baseline.epoch,
+                if admitted.highlight, baseline.running, !baseline.active, self.capture?.confirmed != true, self.flowEpoch == baseline.epoch,
                    until > ProcessInfo.processInfo.systemUptime {
                     self.countdownRevision = admitted.revision
                     self.onHighlightWait?(clicked.proof.windowFrame, until)
@@ -346,7 +358,8 @@ final class PaneClickFocusController {
             }
             return
         }
-        let deadline = request.captureDeadline(until: until, active: !idle, confirmed: capture?.confirmed == true)
+        let confirmed = capture?.confirmed == true
+        let deadline = request.captureDeadline(until: until, active: !idle, confirmed: confirmed, epoch: epoch, running: flowRunning)
         let remaining = deadline - ProcessInfo.processInfo.systemUptime
         if remaining > 0 {
             let next = request.highlight ? min(0.025, remaining) : remaining
@@ -531,7 +544,7 @@ final class PaneClickFocusController {
         if notification.object as? String == "agent-flow-browser-playback" { return } // Same native broadcast tag as Agent Flow; playback ending must not release microphone capture protection.
         switch name {
         case Self.capturedName:
-            if flow.isActive, capture?.matches(notification.userInfo) == true { capture?.confirmed = true }
+            if Capture.eligible(flow), capture?.matches(notification.userInfo) == true { capture?.confirmed = true }
             return
         case "com.ethansk.voiceink.typingBoxKeyboardReturnOn": flow.receive(.typingStarted)
         case "com.ethansk.voiceink.typingBoxKeyboardReturnOff": flow.receive(.typingStopped)

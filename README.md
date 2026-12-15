@@ -35,7 +35,7 @@ For local agent installs, follow the canonical [temporary-staging rule](/Users/e
 
 ## Use
 
-**Scroll the focused chat** with left ⌘ + ↑ or ↓. Tap to move a couple of lines, or hold to scroll steadily. Release either key to stop. The pointer can stay anywhere. This also works when Agent Flow’s typing box has the keyboard and the Codex composer is still focused in its pane.
+**Scroll the focused chat** with left ⌘ + ↑ or ↓. Tap to move a little. Hold to ease into a steady scroll, then release either key to stop. The pointer can stay anywhere. This also works when Agent Flow’s typing box has the keyboard and the Codex composer is still focused in its pane.
 
 Plain arrows still navigate message history. While this shortcut is on, left ⌘ + ↑ or ↓ scrolls instead of moving to the start or end of a draft. Use right ⌘ for the usual Mac shortcut, or turn off **Scroll the chat with left ⌘ + ↑ or ↓** in Settings → General or the toolbar’s right-click menu.
 
@@ -131,6 +131,8 @@ This button requires [H Chat](https://github.com/EthanSK/hello-chat) build 1054 
 
 ## Limits and privacy
 
+- When keyboard scrolling is enabled and the toolbar is active, one macOS keyboard listener checks for the shortcut. It leaves mouse events alone, never records typed characters and never replays your keys. Turning scrolling off removes that listener.
+
 - The bar works with the macOS Codex desktop app. It uses the app's Accessibility tree, window list, bundled app-server and `/model` menu. Codex updates can change those interfaces and require a bar update.
 - Accessibility access allows the app to inspect Codex's window and composer. The model switcher reads the draft before a search and when an abandoned search needs cleanup; the combined Astra action also reads it after choosing. The reasoning control reads the composer's model and effort title, and the speed button reads whether that button shows its speed icon. Speed requests retain the original input’s selection and use the Codex input’s character count when placing its caret; they do not read draft text or verify speed afterward. It does not store chat text or include telemetry. It stores your hidden-button choices in macOS preferences and caches model names and supported effort levels locally in Application Support.
 - Diagnostics stay on your Mac at `~/Library/Logs/Codex Model Bar/diagnostic.log`. They record app version, model/effort, opaque input and container identities, focus flags, lookup decisions, switch stages, timing and failure reasons. Ordinary model/reasoning actions record a request, not a confirmation. Toolbar focus handoffs record the original owner PID and whether restoration was confirmed. Confirmation for the combined Astra action records composer identity and replacement; abandoned-search cleanup records whether restoration was observed, text remains, or the draft was unreadable/changed. They exclude draft text, chat content, task titles and individual keystrokes. The current log and one previous log are each limited to 2 MiB and readable only by your macOS user. Include the relevant failure entries when reporting a problem; nothing is uploaded automatically.
@@ -139,6 +141,8 @@ This button requires [H Chat](https://github.com/EthanSK/hello-chat) build 1054 
 - Source builds use your local signing identity. Public downloads pass Developer ID signing, Apple notarization and Sparkle feed signing before publication.
 
 ## Develop
+
+[Feature intent and regression checks](FEATURES.md) cover the behaviours to preserve across controls, panes and apps.
 
 ### Link preview
 

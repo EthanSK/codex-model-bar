@@ -48,19 +48,87 @@ final class ArrowScrollTests: XCTestCase {
             for key: CGKeyCode in [125, 126] {
                 var motion = ArrowScroll()
                 let sign: Int32 = key == 126 ? 1 : -1
+                motion.begin(key: key, at: 0)
                 XCTAssertNil(motion.step(at: 0))
-                XCTAssertEqual(motion.begin(key: key, at: 0), sign * 28)
                 var total: Int32 = 0
-                for f in 1...rate {
-                    let step = motion.step(at: Double(f) / Double(rate)) ?? 0
-                    XCTAssertTrue((1...7).contains(sign * step))
+                for frame in 1...rate {
+                    let step = motion.step(at: Double(frame) / Double(rate)) ?? 0
+                    XCTAssertTrue((0...7).contains(sign * step))
+                    if frame == 1 { XCTAssertLessThanOrEqual(abs(step), rate == 30 ? 2 : 1) }
                     total += step
                 }
-                XCTAssertEqual(Double(total), 210 * Double(sign), accuracy: 1)
-                XCTAssertEqual(motion.begin(key: key == 125 ? 126 : 125, at: 4), -sign * 28)
-                XCTAssertEqual(motion.step(at: 10), -sign * 7)
+                XCTAssertEqual(Double(total), 194 * Double(sign), accuracy: 1)
+                motion.release()
+                XCTAssertNil(motion.step(at: 3))
+                motion.begin(key: key == 125 ? 126 : 125, at: 4)
+                XCTAssertEqual(motion.step(at: 10), -sign * 2)
+                XCTAssertLessThanOrEqual(abs(motion.step(at: 12) ?? 0), 7)
             }
         }
+    }
+
+    func testQuickTapsCompleteOverMultipleFramesWithoutAJump() {
+        for key: CGKeyCode in [125, 126] {
+            for releaseFrame in 0...7 {
+                var motion = ArrowScroll()
+                motion.begin(key: key, at: 0)
+                var steps = [Int32]()
+                for frame in 0...18 {
+                    if frame == releaseFrame { motion.release() }
+                    steps.append(motion.step(at: Double(frame) / 60) ?? 0)
+                }
+                XCTAssertEqual(steps[0], 0)
+                XCTAssertLessThanOrEqual(abs(steps[1]), 1)
+                XCTAssertTrue(steps.allSatisfy { abs($0) <= 4 })
+                XCTAssertEqual(steps.reduce(0,+), key == 126 ? 20 : -20)
+                XCTAssertNil(motion.key)
+            }
+        }
+    }
+
+    func testTypingPassesOnceAndOnlyClaimedArrowsAndTheirRepeatsAreConsumed() throws {
+        var keys = ArrowScrollKeys()
+        var starts = 0
+        func feed(_ key: CGKeyCode, flags: CGEventFlags = [], down: Bool = true, repeated: Bool = false,
+                  accepted: Bool = true) throws -> Bool {
+            let event = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down))
+            event.flags = flags
+            event.setIntegerValueField(.keyboardEventAutorepeat, value: repeated ? 1 : 0)
+            return keys.handle(down ? .keyDown : .keyUp, event) {
+                starts += 1
+                return accepted ? 0 : nil
+            }
+        }
+        for flags: CGEventFlags in [[], left, right, .maskShift, left.union(.maskShift)] {
+            for key in CGKeyCode(0)...127 where key != 125 && key != 126 {
+                XCTAssertFalse(try feed(key, flags: flags))
+                XCTAssertFalse(try feed(key, flags: flags, repeated: true))
+                XCTAssertFalse(try feed(key, flags: flags, down: false))
+            }
+        }
+        for key: CGKeyCode in [125, 126] {
+            XCTAssertFalse(try feed(key))
+            XCTAssertFalse(try feed(key, flags: right))
+            XCTAssertFalse(try feed(key, flags: left, repeated: true))
+        }
+        XCTAssertEqual(starts, 0)
+        XCTAssertFalse(try feed(125, flags: left, accepted: false))
+        XCTAssertFalse(try feed(125, down: false))
+        XCTAssertTrue(try feed(126, flags: left))
+        for _ in 0..<10 { XCTAssertTrue(try feed(126, flags: left, repeated: true)) }
+        XCTAssertEqual(starts, 2)
+        XCTAssertEqual(keys.motion.key, 126)
+        XCTAssertFalse(try feed(9, flags: left)) // paste cancels the hold, still reaches the editor
+        XCTAssertNil(keys.motion.key)
+        XCTAssertTrue(try feed(126, down: false))
+        XCTAssertFalse(try feed(126, down: false))
+        XCTAssertFalse(try feed(0))
+    }
+
+    func testScrollListenerNeverReceivesMouseOrSelectionEvents() {
+        let expected = [CGEventType.keyDown, .keyUp, .flagsChanged]
+            .reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
+        XCTAssertEqual(ArrowScrollKeys.mask, expected)
     }
 
     func testMainAndSideAnchorsStayAboveDraftAndWithinSamePane() throws {

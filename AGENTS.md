@@ -1,6 +1,11 @@
 # Model Bar preferences
 
 - Before adding, revealing or rearranging model buttons, follow [model-bar-button-order](.agents/skills/model-bar-button-order/SKILL.md).
+
+## Preserving features
+
+- Before changing behaviour, read [Feature intent and regression checks](FEATURES.md). Keep each feature's intent clear and test the interactions it shares with other features. When adding or changing a behaviour, update its entry and regression checks together. Report installed behaviour separately from automated tests.
+
 ## Testing
 
 - Run `swift test --jobs 2 --scratch-path .build.noindex`; add `--filter <TestClassOrMethod>` for a focused change. The test targets are in `Package.swift`; `README.md`'s Develop section describes their coverage.

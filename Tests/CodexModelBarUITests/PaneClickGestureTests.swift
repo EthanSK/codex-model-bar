@@ -90,6 +90,36 @@ final class PaneClickGestureTests: XCTestCase {
         }
     }
 
+    func testRestartDuringTypingCanAcceptOnlyThatLiveSelectionBeforeFirstBroadcast() {
+        typealias Capture = PaneClickFocusController.Capture
+        var flow = PaneClickFocus.FlowActivity()
+        XCTAssertTrue(Capture.eligible(flow))
+        let capture = Capture(pid: 42, selectedAt: 10)
+        for pane in ["main", "side"] {
+            for count in [2, 3] {
+                var click = request(count, at: 9.98, pane: pane)
+                click.releasedAt = 10
+                let plan = click.admission(hit: hit(pane), now: 10.11, doubleClickInterval: 0.8,
+                                           stop: 0, active: flow.isActive)
+                XCTAssertEqual(plan.until, 13, accuracy: 0.001)
+                for time in [10.0, 9.8] {
+                    let confirmed = capture.matches(["version": 1, "sourcePID": 42, "selectedAt": time])
+                    let due = click.captureDeadline(until: plan.until, active: false, confirmed: confirmed,
+                                                    epoch: flow.epoch, running: true)
+                    XCTAssertEqual(due, time == 10 ? (count == 2 ? 10.3 : 10) : 13, accuracy: 0.001)
+                }
+            }
+        }
+        XCTAssertFalse(flow.isActive)
+        flow.receive(.typingStopped)
+        XCTAssertFalse(Capture.eligible(flow))
+        XCTAssertFalse(Capture.allowsEarlyFocus(active: false, epoch: flow.epoch, confirmed: true, running: true))
+        flow.receive(.typingStarted)
+        XCTAssertTrue(Capture.eligible(flow))
+        flow.reset()
+        XCTAssertFalse(Capture.eligible(flow))
+    }
+
     func testOnlyMatchingLiveMouseReceiptCanShortenWait() {
         let capture = PaneClickFocusController.Capture(pid: 42, selectedAt: 123.125)
         func matches(_ pid: Int = 42, _ timestamp: Double = 123.125, version: Int = 1) -> Bool {

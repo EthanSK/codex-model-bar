@@ -1,17 +1,19 @@
 import AppKit
 import CodexModelBarCore
 
-/// A short press moves a couple of lines. A hold runs at reading speed, even with
-/// macOS key repeat disabled. There's no repeat delay or coasting. — GPT-6.3 Astra
+/// A tap and a hold start with exactly the same motion. No wheel event on key-down,
+/// no burst to catch up after a slow frame. Found and fixed by GPT-6.3 Astra.
 struct ArrowScroll {
     static let title = "Scroll the chat with left ⌘ + ↑ or ↓"
     static let preference = "scrollChatWithLeftCommand"
     static let leftCommand = CGEventFlags(rawValue: 0x8) // NX_DEVICELCMDKEYMASK
-    static let initialPoints: Int32 = 28
-    static let pointsPerSecond: Double = 210
+    static let tapDistance: Int32 = 20
+    static let pointsPerSecond: Double = 200
     private(set) var key: CGKeyCode?
+    private(set) var finishing = false
     private var last: TimeInterval = 0
-    private var remainder: Double = 0
+    private var elapsed: TimeInterval = 0
+    private var delivered: Int32 = 0
 
     static func matches(_ flags: CGEventFlags) -> Bool {
         flags.contains([.maskCommand, leftCommand])
@@ -31,21 +33,34 @@ struct ArrowScroll {
         }
     }
 
-    mutating func begin(key: CGKeyCode, at now: TimeInterval) -> Int32? {
-        guard let sign = Self.direction(key) else { return nil }
+    mutating func begin(key: CGKeyCode, at now: TimeInterval) {
+        self = ArrowScroll()
+        guard Self.direction(key) != nil else { return }
         self.key = key
         last = now
-        remainder = 0
-        return sign * Self.initialPoints
+    }
+
+    mutating func release() {
+        if delivered >= Self.tapDistance { key = nil }
+        else { finishing = true }
     }
 
     mutating func step(at now: TimeInterval) -> Int32? {
-        guard let key, let sign = Self.direction(key) else { return nil }
-        let elapsed = max(0, min(now - last, 1.0 / 30))
+        guard let key, let sign = Self.direction(key), now > last else { return nil }
+        elapsed += min(now - last, 1.0 / 30)
         last = now
-        remainder += elapsed * Self.pointsPerSecond
-        let points = Int32(remainder)
-        remainder -= Double(points)
+        // Integrate a short acceleration ramp so the speed is independent of refresh rate.
+        let ramp = 0.06
+        let time = min(elapsed, ramp)
+        let distance = Self.pointsPerSecond * (time * time / (2 * ramp) + elapsed - time)
+        var next = Int32(distance.rounded())
+        if finishing {
+            // Ease the final few points of a tap. Releasing a sustained hold stops immediately.
+            next = min(next, delivered + max(1, (Self.tapDistance - delivered + 1) / 2))
+            if next >= Self.tapDistance { self.key = nil }
+        }
+        let points = next - delivered
+        delivered = next
         return points == 0 ? nil : sign * points
     }
 
