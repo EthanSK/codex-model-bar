@@ -520,7 +520,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
 
     private func refreshArrowScroll() {
         arrowScroll.update(tracker.snapshot, available: lastTrusted == true && paneClickFocus.ownsCodexFocus,
-                           knownInput: composerOutline.visibleInput)
+                           visibleInput: composerOutline.visibleInput)
     }
 
     private func updateTrustStatus(prompt: Bool) {

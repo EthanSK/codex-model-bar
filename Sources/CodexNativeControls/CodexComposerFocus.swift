@@ -25,8 +25,14 @@ public enum CodexComposerFocus {
         guard let focused: AXUIElement = CodexAX.attribute(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute)
         else { return false }
         if CFEqual(focused, composer) { return true }
-        return [kAXGroupRole as String, kAXWindowRole as String, "AXWebArea"].contains(CodexAX.role(focused))
+        return isFocusContainer(CodexAX.role(focused))
             && CodexAX.isFocused(composer)
+    }
+
+    /// A container can stand in for the focused element only with the exact
+    /// composer's own live focus flag. Shared by outline and scroll. — GPT-6.3 Astra
+    public static func isFocusContainer(_ role: String) -> Bool {
+        [kAXGroupRole as String, kAXWindowRole as String, "AXWebArea"].contains(role)
     }
 
     /// Avoid transcript discovery when Codex already identifies an attached focused chat input.

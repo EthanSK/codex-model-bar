@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import QuartzCore
+import os
 import CodexModelBarCore
 import CodexNativeControls
 
@@ -11,7 +12,15 @@ final class ComposerOutline: NSObject {
     private(set) var style: ComposerOutlineStyle
     private let defaults: UserDefaults
     private var panel: ComposerOutlinePanel?
-    var visibleInput: AXUIElement? { panel == nil ? nil : trackedInput }
+    /// The keyboard thread needs the blue outline's current composer, even when
+    /// the window tracker has nothing new to publish. Never read AppKit off-main.
+    /// Found by GPT-6.3 Astra and Claude Opus 5.5. Fixed by GPT-6.3 Astra.
+    final class VisibleInput {
+        private let value = OSAllocatedUnfairLock<AXUIElement?>(initialState: nil)
+        var current: AXUIElement? { value.withLock { $0 } }
+        func publish(_ input: AXUIElement?) { value.withLock { $0 = input } }
+    }
+    let visibleInput = VisibleInput()
     private var composerBounds: CGRect? // The outlined composer box in top-left screen coordinates, as Accessibility and the tracker report them; nil while hidden.
     private var snapshot = CodexWindowTracker.Snapshot(codexPID: nil, windowFrame: nil, codexIsFrontmost: false)
     private var trackedInput: AXUIElement? // The last outlined composer. While it stays focused, following it needs no ancestor walk.
@@ -132,10 +141,12 @@ final class ComposerOutline: NSObject {
         let frame = CodexWindowTracker.cocoa(style.panelFrame(aroundComposer: composer))
         panel.follow(frame, animateHeight: animate)
         if !panel.isVisible { panel.orderFrontRegardless() }
+        visibleInput.publish(trackedInput)
         if wasHidden { Log.info("composer-outline shown") }
     }
 
     private func hide(reason: String) {
+        visibleInput.publish(nil)
         trackedKeyboardOwnerPID = nil
         guard let panel else { return }
         self.panel = nil

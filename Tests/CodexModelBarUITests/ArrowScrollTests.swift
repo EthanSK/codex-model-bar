@@ -28,6 +28,22 @@ final class ArrowScrollTests: XCTestCase {
         XCTAssertFalse(ArrowScroll.canHold(arrowDown: true, leftDown: true, flags: []))
     }
 
+    func testDisabledListenerDropsHeldArrowAndBoostBeforeResuming() throws {
+        for type: CGEventType in [.tapDisabledByTimeout, .tapDisabledByUserInput] {
+            var keys = ArrowScrollKeys()
+            try feed(&keys, .keyDown, at: 100)
+            try feed(&keys, .keyUp, at: 150)
+            try feed(&keys, .keyDown, at: 200)
+            XCTAssertEqual(keys.motion.tier.multiplier, 2)
+            XCTAssertFalse(try feed(&keys, type, at: 210))
+            XCTAssertNil(keys.motion.key)
+            XCTAssertFalse(keys.canContinue)
+            XCTAssertFalse(try feed(&keys, .keyDown, at: 215, repeated: true))
+            XCTAssertTrue(try feed(&keys, .keyDown, at: 240))
+            XCTAssertEqual(keys.motion.tier, .normal)
+        }
+    }
+
     func testSessionCannotRedirectToAnotherPaneWindowOrKeyboardOwner() {
         let a = AXUIElementCreateApplication(1), b = AXUIElementCreateApplication(2)
         func target(_ input: AXUIElement, _ region: AXUIElement, _ recipient: pid_t, _ id: CGWindowID) -> ArrowScrollTarget {
@@ -41,6 +57,93 @@ final class ArrowScrollTests: XCTestCase {
             XCTAssertFalse(original.matches(target(a, a, recipient, 91)))
             XCTAssertFalse(original.matches(target(a, a, 3 - recipient, 90)))
         }
+    }
+
+    func testExistingScrollContextFollowsOutlineWithoutAnotherLayoutOrTrustPoll() {
+        let visible = ComposerOutline.VisibleInput()
+        let context = ArrowScrollTarget.Context(pid: 11, flowPID: 12, window: 90, bounds: window, visibleInput: visible)
+        let main = AXUIElementCreateApplication(11), side = AXUIElementCreateApplication(12)
+        let page = AXUIElementCreateApplication(13)
+        func resolve(_ focus: AXUIElement?, _ role: String?, _ confirmed: Bool) -> AXUIElement? {
+            context.candidate(focus: focus, role: role, known: context.visibleInput.current,
+                              isFocused: { _ in confirmed })
+        }
+        XCTAssertNil(context.visibleInput.current)
+        visible.publish(main)
+        XCTAssertTrue(resolve(page, "AXGroup", true) === main)
+        visible.publish(side)
+        XCTAssertTrue(resolve(page, "AXWebArea", true) === side)
+        XCTAssertTrue(resolve(nil, nil, true) === side)
+        XCTAssertNil(resolve(page, "AXGroup", false))
+        XCTAssertNil(resolve(page, "AXButton", true))
+        XCTAssertTrue(resolve(main, "AXTextArea", false) === main)
+        visible.publish(nil)
+        XCTAssertNil(resolve(page, "AXGroup", true))
+        XCTAssertTrue(resolve(side, "AXTextArea", false) === side)
+    }
+
+    func testHoldStopsOnNewOutlineBeforePeriodicRecheck() {
+        let main = AXUIElementCreateApplication(11), side = AXUIElementCreateApplication(12)
+        var hold = ArrowScrollTarget.Hold(outline: main)
+        XCTAssertTrue(hold.allows(main, for: side)) // Direct focus ahead of paint.
+        XCTAssertTrue(hold.allows(side, for: side))
+        XCTAssertFalse(hold.allows(main, for: side))
+        hold = ArrowScrollTarget.Hold()
+        XCTAssertTrue(hold.allows(nil, for: main))
+        XCTAssertFalse(hold.allows(side, for: main))
+    }
+
+    func testTransientHoldReadRequiresFreshProofBeforeResuming() {
+        let input = AXUIElementCreateApplication(11), region = AXUIElementCreateApplication(12)
+        let target = ArrowScrollTarget(input: input, region: region, points: [.zero], recipient: 11,
+                                       window: 90, bounds: window)
+        var hold = ArrowScrollTarget.Hold()
+        for reason: ArrowScrollTarget.Miss in [.busy, .timeout, .keyboardOwner] {
+            XCTAssertEqual(hold.check(.failure(reason), against: target, at: 1, released: false), .pause)
+            XCTAssertEqual(hold.check(.success(target), against: target, at: 1.2, released: false), .resume)
+            XCTAssertNil(hold.pausedAt)
+        }
+        let other = ArrowScrollTarget(input: region, region: region, points: [.zero], recipient: 11,
+                                      window: 90, bounds: window)
+        XCTAssertEqual(hold.check(.failure(.timeout), against: target, at: 2, released: false), .pause)
+        for reason: ArrowScrollTarget.Miss in [.flowEditor, .focus, .composer, .conversation, .window, .geometry] {
+            XCTAssertEqual(hold.check(.failure(reason), against: target, at: 2.1, released: false), .stop)
+        }
+        XCTAssertEqual(hold.check(.success(other), against: target, at: 2.1, released: false), .stop)
+        XCTAssertEqual(hold.check(.success(target), against: target, at: 2.1, released: true), .stop)
+        XCTAssertEqual(hold.check(.failure(.busy), against: target, at: 2.2, released: false), .pause)
+        XCTAssertEqual(hold.check(.success(target), against: target, at: 2.25, released: false), .stop)
+    }
+
+    func testStuckOwnerReadCannotQueueMoreReadsOrDeliverLateResults() {
+        let resolver = ArrowScrollTarget.Resolver()
+        let release = DispatchSemaphore(value: 0)
+        let finished = expectation(description: "Return late after the key callback")
+        defer { release.signal() }
+        let result = resolver.bounded { _ in
+            _ = release.wait(timeout: .now() + 2)
+            finished.fulfill()
+            return .failure(.focus)
+        }
+        guard case .failure(.timeout) = result else { return XCTFail("Unbounded keyboard read") }
+        let next = resolver.bounded { _ in XCTFail("Enqueued a second blocked read"); return .failure(.focus) }
+        guard case .failure(.busy) = next else { return XCTFail("Overlapping keyboard reads") }
+        release.signal()
+        wait(for: [finished], timeout: 1)
+    }
+
+    // Growing a draft or showing a chip moves the safe point, not the pane. — GPT-6.3 Astra
+    func testHeldScrollCanReaimWithinTheSameConversation() {
+        let input = AXUIElementCreateApplication(11), region = AXUIElementCreateApplication(12)
+        let original = ArrowScrollTarget(input: input, region: region, points: [.zero], recipient: 11,
+                                         window: 90, bounds: window)
+        let moved = CGPoint(x: -470, y: 102)
+        let resized = ArrowScrollTarget(input: input, region: region, points: [moved], recipient: 11,
+                                        window: 90, bounds: window)
+        XCTAssertTrue(original.matches(resized))
+        var aim = ArrowScroll.Aim()
+        XCTAssertEqual(aim.check(original.points, at: 0, revalidate: false) { _ in true }, .verified(.zero))
+        XCTAssertEqual(aim.check(resized.points, at: 0.1, revalidate: true) { $0 == moved }, .verified(moved))
     }
 
     func testTapAndHoldBothWaysAtDifferentFrameRates() {
