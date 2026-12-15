@@ -43,6 +43,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     private let speedSwitcher = SpeedSwitcher()
     private let composerOutline = ComposerOutline()
     private let paneClickFocus = PaneClickFocusController()
+    private let arrowScroll = ArrowScrollController()
     private lazy var voiceSpeedCommand = VoiceSpeedCommand { [weak self] request, reply in
         guard let self else { reply(VoiceSpeedReceipt(request, reason: "bar-unavailable")); return }
         self.selectVoiceSpeed(request, reply: reply)
@@ -144,6 +145,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     private func layout(for snapshot: CodexWindowTracker.Snapshot) {
         watcher.update(pid: snapshot.codexIsFrontmost ? snapshot.codexPID : nil, models: allModels)
         composerOutline.update(for: snapshot)
+        refreshArrowScroll()
 
         let shownWindows = snapshot.shouldShowToolbar ? snapshot.taskWindows.filter { !$0.isMostlyCovered } : [] // A covered window's bar hides; it would otherwise float over the window hiding it (Ethan's multi-window default, Claude session 1b5d58ef).
         var shownWindowIDs = Set<CGWindowID>()
@@ -516,8 +518,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
 
     private var lastTrusted: Bool?
 
+    private func refreshArrowScroll() {
+        arrowScroll.update(tracker.snapshot, available: lastTrusted == true && paneClickFocus.ownsCodexFocus,
+                           knownInput: composerOutline.visibleInput)
+    }
+
     private func updateTrustStatus(prompt: Bool) {
         let trusted = AX.isTrusted
+        defer { refreshArrowScroll() }
         if !trusted && prompt { AX.requestTrust() }
         guard trusted != lastTrusted else { return }
         lastTrusted = trusted
@@ -586,6 +594,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         clickFocus.target = self
         clickFocus.state = paneClickFocus.isEnabled ? .on : .off
         menu.addItem(clickFocus)
+        let scrolling = NSMenuItem(title: ArrowScroll.title, action: #selector(toggleArrowScroll), keyEquivalent: "")
+        scrolling.target = self
+        scrolling.state = arrowScroll.enabled ? .on : .off
+        menu.addItem(scrolling)
 
         menu.addItem(.separator())
         let check = NSMenuItem(title: "Check for updates…", action: #selector(checkForUpdates), keyEquivalent: "")
@@ -717,7 +729,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         case #selector(setupClaude): return !hasClaudeSetupInProgress
         case #selector(checkForUpdates): return updater?.canCheck ?? false
         case #selector(toggleUpdateDownloads): return updater?.automaticChecks == true
-        case #selector(togglePaneClickFocus): return paneClickFocus.ownsCodexFocus
+        case #selector(togglePaneClickFocus), #selector(toggleArrowScroll): return paneClickFocus.ownsCodexFocus
         default: return true
         }
     }
@@ -729,6 +741,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     @objc private func toggleUpdateDownloads() {
         guard let updater else { return }
         updater.automaticDownloads.toggle()
+        refreshSettings()
+    }
+
+    @objc private func toggleArrowScroll() { setArrowScroll(!arrowScroll.enabled) }
+
+    private func setArrowScroll(_ enabled: Bool) {
+        arrowScroll.enabled = enabled
+        refreshArrowScroll()
         refreshSettings()
     }
 
@@ -767,7 +787,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
             downloadsAutomatically: updater?.automaticDownloads ?? false, canCheckForUpdates: updater?.canCheck ?? false,
             hasUpdater: updater != nil, hasSetupInProgress: hasClaudeSetupInProgress,
             opensAtLogin: SMAppService.mainApp.status == .enabled, focusesInputOnChatClick: paneClickFocus.isEnabled,
-            hasPaneClickFocus: paneClickFocus.ownsCodexFocus)
+            hasPaneClickFocus: paneClickFocus.ownsCodexFocus, arrowScroll: arrowScroll.enabled)
     }
 
     /// Both entry points change their existing owner, then read back the confirmed value. — GPT-6.1 Sol
@@ -786,6 +806,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         case let .automaticDownloads(enabled): updater?.automaticDownloads = enabled
         case let .openAtLogin(enabled): try setLoginItem(enabled)
         case let .focusInputOnChatClick(enabled): paneClickFocus.setEnabled(enabled)
+        case let .arrowScroll(enabled): setArrowScroll(enabled)
         }
     }
 

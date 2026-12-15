@@ -1,0 +1,102 @@
+import AppKit
+import CodexNativeControls
+
+/// Read only geometry and control identity. A key delivered to Agent Flow's
+/// nonactivating typing box still belongs to the focused Codex pane. — GPT-6.3 Astra
+struct ArrowScrollTarget {
+    struct Context {
+        let pid: pid_t
+        let flowPID: pid_t?
+        let window: CGWindowID
+        let bounds: CGRect
+        let knownInput: AXUIElement?
+    }
+
+    let input: AXUIElement
+    let region: AXUIElement
+    let point: CGPoint
+    let recipient: pid_t
+    let window: CGWindowID
+    let bounds: CGRect
+
+    static func resolve(_ context: Context, recipient: pid_t) -> Self? {
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.06
+        let reader = Reader(deadline: deadline)
+        // The per-process event tap already identifies the keyboard recipient.
+        // Setting an AX timeout on the system-wide element would affect all controls.
+        if recipient != context.pid {
+            guard recipient == context.flowPID,
+                  let editor = reader.element(AXUIElementCreateApplication(recipient), kAXFocusedUIElementAttribute),
+                  reader.string(editor, kAXRoleAttribute) == kAXTextAreaRole as String,
+                  reader.string(editor, kAXDescriptionAttribute) == "Type in dictation"
+                    || reader.string(editor, kAXTitleAttribute) == "Type in dictation" else { return nil }
+        }
+        let app = AXUIElementCreateApplication(context.pid)
+        guard let current = reader.element(app, kAXFocusedWindowAttribute),
+              let frame = reader.frame(current), CodexWindowTracker.sameFrame(frame, context.bounds) else { return nil }
+        let focus = reader.element(app, kAXFocusedUIElementAttribute)
+        let input: AXUIElement
+        var borrowed: AXUIElement?
+        defer { if let borrowed { AXUIElementSetMessagingTimeout(borrowed, 0) } }
+        if let focus, reader.string(focus, kAXRoleAttribute) == kAXTextAreaRole as String {
+            input = focus
+        } else {
+            // Chromium can omit its focused element. Only reuse an identified input
+            // with live focus in this same window, never a pane chosen by position.
+            guard let known = context.knownInput,
+                  focus.map({ ["AXWebArea", "AXGroup", "AXWindow"].contains(reader.string($0, kAXRoleAttribute)) }) ?? true else { return nil }
+            borrowed = known
+            guard reader.live(known), AX.isFocused(known) else { return nil }
+            input = known
+        }
+        guard reader.live(input), AX.attribute(input, kAXExpandedAttribute) as Bool? != true,
+              let window = reader.element(input, kAXWindowAttribute), CFEqual(current, window),
+              let inputFrame = reader.frame(input), let parent = reader.element(input, kAXParentAttribute),
+              reader.live(parent) else { return nil }
+        let classes: [String] = AX.attribute(parent, "AXDOMClassList") ?? []
+        guard CodexComposerFocus.isKnownComposerContainer(classes)
+                || reader.string(input, kAXDescriptionAttribute) == "Work with Codex"
+                || context.knownInput.map({ CFEqual($0, input) }) == true else { return nil }
+
+        var node: AXUIElement? = parent
+        for _ in 0..<48 {
+            guard let next = node, reader.live(next), !CFEqual(next, window) else { return nil }
+            if reader.string(next, kAXSubroleAttribute) == "AXLandmarkRegion",
+               reader.string(next, kAXDescriptionAttribute) == "Conversation" {
+                guard let pane = reader.frame(next),
+                      let point = ArrowScroll.anchor(window: frame, pane: pane, input: inputFrame),
+                      ProcessInfo.processInfo.systemUptime < deadline else { return nil }
+                return Self(input: input, region: next, point: point, recipient: recipient, window: context.window, bounds: context.bounds)
+            }
+            node = reader.element(next, kAXParentAttribute)
+        }
+        return nil
+    }
+
+    func matches(_ target: Self) -> Bool {
+        window == target.window && bounds == target.bounds && recipient == target.recipient && point == target.point
+            && CFEqual(input, target.input) && CFEqual(region, target.region)
+    }
+
+    /// Bound the walk as well as each AX request, including Chromium stalls. — GPT-6.3 Astra
+    private struct Reader {
+        let deadline: TimeInterval
+
+        func live(_ node: AXUIElement) -> Bool {
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            return remaining > 0 && AXUIElementSetMessagingTimeout(node, Float(min(remaining, 0.02))) == .success
+        }
+
+        func element(_ node: AXUIElement, _ name: String) -> AXUIElement? {
+            live(node) ? AX.attribute(node, name) : nil
+        }
+
+        func string(_ node: AXUIElement, _ name: String) -> String {
+            live(node) ? AX.string(node, name) : ""
+        }
+
+        func frame(_ node: AXUIElement) -> CGRect? {
+            live(node) ? CodexWindowTracker.axFrame(node) : nil
+        }
+    }
+}

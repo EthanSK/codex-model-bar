@@ -15,12 +15,14 @@ struct ModelBarSettingsSnapshot: Equatable {
     var opensAtLogin = false
     var focusesInputOnChatClick = false
     var hasPaneClickFocus = false
+    var arrowScroll = true
 }
 
 /// Settings actions deliberately exclude model selection, speed changes, draft editing and Send. — GPT-6.1 Sol
 enum ModelBarSettingsAction: Equatable {
     case showModel(String, Bool)
     case refreshModels, setupClaude, setupGemini
+    case arrowScroll(Bool)
     case showOutline(Bool), outlineColor(ComposerOutlineStyle.Color)
     case outlineThickness(ComposerOutlineStyle.Thickness), outlineGlow(Bool)
     case checkForUpdates, automaticChecks(Bool), automaticDownloads(Bool), openAtLogin(Bool), focusInputOnChatClick(Bool)
@@ -142,6 +144,9 @@ private struct ModelBarSettingsView: View {
                 Toggle("Open at login", isOn: binding(\.opensAtLogin, action: ModelBarSettingsAction.openAtLogin))
                 Toggle("Click chat to focus its composer", isOn: binding(\.focusesInputOnChatClick, action: ModelBarSettingsAction.focusInputOnChatClick))
                     .disabled(!settings.snapshot.hasPaneClickFocus) // Off while the old helper or another Model Bar copy owns Codex focus.
+                Toggle(ArrowScroll.title, isOn: binding(\.arrowScroll, action: ModelBarSettingsAction.arrowScroll))
+                    .disabled(!settings.snapshot.hasPaneClickFocus)
+                    .help("Tap to scroll a little or hold to keep scrolling. Turn off to jump to the start or end of your draft instead.")
             }
             SwiftUI.Section("Updates") {
                 Toggle("Check for updates automatically", isOn: binding(\.checksAutomatically, action: ModelBarSettingsAction.automaticChecks))

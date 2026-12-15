@@ -11,6 +11,7 @@ final class ComposerOutline: NSObject {
     private(set) var style: ComposerOutlineStyle
     private let defaults: UserDefaults
     private var panel: ComposerOutlinePanel?
+    var visibleInput: AXUIElement? { panel == nil ? nil : trackedInput }
     private var composerBounds: CGRect? // The outlined composer box in top-left screen coordinates, as Accessibility and the tracker report them; nil while hidden.
     private var snapshot = CodexWindowTracker.Snapshot(codexPID: nil, windowFrame: nil, codexIsFrontmost: false)
     private var trackedInput: AXUIElement? // The last outlined composer. While it stays focused, following it needs no ancestor walk.
