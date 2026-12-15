@@ -12,7 +12,7 @@ struct ArrowScroll {
     static let tapDistance: Int32 = 20
     // Keep the same gentle tap even when Ethan wants faster base scrolling. — GPT-6.3 Astra
     private static let tapSpeed: Double = 240
-    static let pointsPerSecond: Double = 360
+    static let pointsPerSecond: Double = 720
     /// Only the held part speeds up. A quick tap always travels the same distance. — GPT-6.3 Astra
     struct Tier: Equatable {
         static let normal = Tier(multiplier: 1)
