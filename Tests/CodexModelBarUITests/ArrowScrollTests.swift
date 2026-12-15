@@ -292,7 +292,7 @@ final class ArrowScrollTests: XCTestCase {
         }
     }
 
-    func testAllNineSpeedsEaseInFromTheSameTapAndStopOnRelease() {
+    func testAllNineSpeedsEaseInFromRestAndStopOnRelease() {
         var tier = ArrowScroll.Tier.normal
         for index in 0..<9 {
             for key: CGKeyCode in [125, 126] {
@@ -372,9 +372,70 @@ final class ArrowScrollTests: XCTestCase {
             try feed(&keys, .keyUp, at: 2010)
             try feed(&keys, .keyDown, at: 2310)
             XCTAssertEqual(keys.motion.tier.multiplier, 3.25, accuracy: 0.001)
+            XCTAssertEqual(keys.motion.step(at: 2.31 + 1.0 / 60), -39)
             try feed(&keys, .keyUp, at: 2350)
             try feed(&keys, .keyDown, at: 2900)
             XCTAssertEqual(keys.motion.tier, .normal)
+        }
+    }
+
+    func testResumedHoldsStartAtFullNewSpeedWithoutCountingTheLift() throws {
+        for key: CGKeyCode in [125, 126] {
+            for rate in [30, 60, 120] {
+                var keys = ArrowScrollKeys()
+                let sign = key == 125 ? -1 : 1
+                for press in 0...10 {
+                    let ms = UInt64(press * 850)
+                    try feed(&keys, .keyDown, at: ms, key: key, accelerates: false)
+                    let start = Double(ms) / 1000
+                    XCTAssertNil(keys.motion.step(at: start))
+                    for frame in 1...(rate * 2 / 5) {
+                        let dy = keys.motion.step(at: start + Double(frame) / Double(rate)) ?? 0
+                        if press == 0 {
+                            if frame == 1 { XCTAssertLessThanOrEqual(abs(dy), 2) }
+                        } else {
+                            XCTAssertEqual(dy, Int32(sign * 720 * min(press + 1, 9) / rate))
+                        }
+                    }
+                    try feed(&keys, .keyUp, at: ms + 400, key: key)
+                    XCTAssertNil(keys.motion.key)
+                    keys.motion = ArrowScroll()
+                }
+                try feed(&keys, .keyDown, at: 9351, key: key)
+                XCTAssertEqual(keys.motion.tier, .normal)
+                XCTAssertLessThanOrEqual(abs(keys.motion.step(at: 9.351 + 1 / Double(rate)) ?? 0), 2)
+            }
+        }
+    }
+
+    func testLiftStopsResumedMotionEvenAfterOneFrameAndRejectsChangedTargets() throws {
+        for newPane in [true, false] {
+            var keys = ArrowScrollKeys()
+            try feed(&keys, .keyDown, at: 0)
+            for frame in 1...30 { _ = keys.motion.step(at: Double(frame) / 60) }
+            try feed(&keys, .keyUp, at: 500)
+            try feed(&keys, .keyDown, at: 600)
+            XCTAssertEqual(keys.motion.step(at: 0.6 + 1.0 / 120), -12)
+            try feed(&keys, .keyUp, at: 610)
+            XCTAssertNil(keys.motion.step(at: 0.62))
+            try feed(&keys, .keyDown, at: 700, sameTarget: !newPane)
+            XCTAssertEqual(keys.motion.step(at: 0.7 + 1.0 / 60), newPane ? -1 : -36)
+        }
+    }
+
+    func testQuickTapsFromRestRemainSmallAndDoNotStartACruisingHold() throws {
+        var keys = ArrowScrollKeys()
+        for ms: UInt64 in [0, 200, 400] {
+            try feed(&keys, .keyDown, at: ms)
+            let start = Double(ms) / 1000
+            var travel: Int32 = 0
+            for i in 1...11 {
+                if i == 4 { try feed(&keys, .keyUp, at: ms + 55) }
+                let dy = keys.motion.step(at: start + Double(i) / 60) ?? 0
+                XCTAssertLessThanOrEqual(abs(dy), 4)
+                travel += dy
+            }
+            XCTAssertEqual(travel, -20)
         }
     }
 

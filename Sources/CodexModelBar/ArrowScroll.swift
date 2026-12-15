@@ -1,7 +1,7 @@
 import AppKit
 import CodexModelBarCore
 
-/// A tap and a hold start with exactly the same motion. No wheel event on key-down,
+/// A fresh tap and hold start with exactly the same motion. No wheel event on key-down,
 /// no burst to catch up after a slow frame. Found and fixed by GPT-6.3 Astra.
 struct ArrowScroll {
     static let title = "Scroll the chat with left ⌘ + ↑ or ↓"
@@ -13,7 +13,7 @@ struct ArrowScroll {
     // Keep the same gentle tap even when Ethan wants faster base scrolling. — GPT-6.3 Astra
     private static let tapSpeed: Double = 240
     static let pointsPerSecond: Double = 720
-    /// Only the held part speeds up. A quick tap always travels the same distance. — GPT-6.3 Astra
+    /// Only held scrolling speeds up. Taps from rest keep their distance. — GPT-6.3 Astra
     struct Tier: Equatable {
         static let normal = Tier(multiplier: 1)
         let multiplier: Double
@@ -35,6 +35,10 @@ struct ArrowScroll {
     private var acceleratingTime: Double { accelerates ? max(0, elapsed - 0.75) : 0 }
     var reachedTier: Tier { tier.raised(by: acceleratingTime) }
     private var delivered: Int32 = 0
+    private var resuming = false
+    // A sequence of taps can earn a higher tier without ever having scrolled
+    // beyond a tap. Only carry motion after a real hold. — GPT-6.3 Astra
+    var wasScrolling: Bool { delivered > Self.tapDistance || (resuming && delivered > 0) }
 
     static func matches(_ flags: CGEventFlags) -> Bool {
         flags.contains([.maskCommand, leftCommand])
@@ -54,18 +58,23 @@ struct ArrowScroll {
         }
     }
 
-    mutating func begin(key: CGKeyCode, at now: TimeInterval, tier: Tier = .normal, accelerates: Bool = true) {
+    mutating func begin(key: CGKeyCode, at now: TimeInterval, tier: Tier = .normal,
+                        accelerates: Bool = true, resuming: Bool = false) {
         self = ArrowScroll()
         guard Self.direction(key) != nil else { return }
         self.key = key
         self.tier = tier
         self.accelerates = accelerates
+        self.resuming = resuming
         last = now
     }
 
     mutating func release() {
-        if delivered >= Self.tapDistance { key = nil }
-        else { finishing = true }
+        if delivered >= Self.tapDistance || wasScrolling { key = nil }
+        else {
+            resuming = false // Released before the first resumed frame. Keep the small tap.
+            finishing = true
+        }
     }
 
     mutating func step(at now: TimeInterval) -> Int32? {
@@ -85,9 +94,11 @@ struct ArrowScroll {
         // Integrate over the clamped frame clock so a stall never causes a jump.
         let accelerating = min(acceleratingTime, Tier.ceiling - tier.multiplier)
         let gain = accelerating * (acceleratingTime - accelerating / 2)
-        let distance = Self.tapSpeed * travelTime(elapsed, ramp: ramp)
-            + extraSpeed * travelTime(held, ramp: 0.12)
-            + Self.pointsPerSecond * gain
+        // Ethan's brief lift resumes at the new scroll speed on the first frame.
+        // Only ease in from rest. The time spent lifted never adds distance. — GPT-6.3 Astra
+        let base = resuming ? Self.pointsPerSecond * tier.multiplier * elapsed
+            : Self.tapSpeed * travelTime(elapsed, ramp: ramp) + extraSpeed * travelTime(held, ramp: 0.12)
+        let distance = base + Self.pointsPerSecond * gain
         var next = Int32(distance.rounded())
         if finishing {
             // Ease the final few points of a tap. Releasing a sustained hold stops immediately.
