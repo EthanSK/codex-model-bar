@@ -10,7 +10,9 @@ struct ArrowScroll {
     static let accelerationPreference = "accelerateHeldArrows"
     static let leftCommand = CGEventFlags(rawValue: 0x8) // NX_DEVICELCMDKEYMASK
     static let tapDistance: Int32 = 20
-    static let pointsPerSecond: Double = 240
+    // Keep the same gentle tap even when Ethan wants faster base scrolling. — GPT-6.3 Astra
+    private static let tapSpeed: Double = 240
+    static let pointsPerSecond: Double = 360
     /// Only the held part speeds up. A quick tap always travels the same distance. — GPT-6.3 Astra
     struct Tier: Equatable {
         static let normal = Tier(multiplier: 1)
@@ -76,14 +78,16 @@ struct ArrowScroll {
             return time * time / (2 * ramp) + duration - time
         }
         let ramp = 0.06
-        let tapTime = Double(Self.tapDistance) / Self.pointsPerSecond + ramp / 2
+        let tapTime = Double(Self.tapDistance) / Self.tapSpeed + ramp / 2
         let held = max(0, elapsed - tapTime)
-        let extra = (tier.multiplier - 1) * travelTime(held, ramp: 0.12)
+        let extraSpeed = Self.pointsPerSecond * tier.multiplier - Self.tapSpeed
         // Add one base speed per second until the shared ceiling, then coast.
         // Integrate over the clamped frame clock so a stall never causes a jump.
         let accelerating = min(acceleratingTime, Tier.ceiling - tier.multiplier)
         let gain = accelerating * (acceleratingTime - accelerating / 2)
-        let distance = Self.pointsPerSecond * (travelTime(elapsed, ramp: ramp) + extra + gain)
+        let distance = Self.tapSpeed * travelTime(elapsed, ramp: ramp)
+            + extraSpeed * travelTime(held, ramp: 0.12)
+            + Self.pointsPerSecond * gain
         var next = Int32(distance.rounded())
         if finishing {
             // Ease the final few points of a tap. Releasing a sustained hold stops immediately.

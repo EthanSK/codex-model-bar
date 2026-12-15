@@ -53,11 +53,11 @@ final class ArrowScrollTests: XCTestCase {
                 var total: Int32 = 0
                 for frame in 1...rate {
                     let step = motion.step(at: Double(frame) / Double(rate)) ?? 0
-                    XCTAssertTrue((0...8).contains(sign * step))
+                    XCTAssertTrue((0...12).contains(sign * step))
                     if frame == 1 { XCTAssertLessThanOrEqual(abs(step), rate == 30 ? 2 : 1) }
                     total += step
                 }
-                XCTAssertEqual(Double(total), 232.8 * Double(sign), accuracy: 1)
+                XCTAssertEqual(Double(total), 332 * Double(sign), accuracy: 1)
                 motion.release()
                 XCTAssertNil(motion.step(at: 3))
                 motion.begin(key: key == 125 ? 126 : 125, at: 4)
@@ -201,10 +201,10 @@ final class ArrowScrollTests: XCTestCase {
                     for frame in 1...(2 * rate) {
                         let step = abs(motion.step(at: Double(frame) / Double(rate)) ?? 0)
                         if frame == 1 { XCTAssertLessThanOrEqual(step, 2) }
-                        XCTAssertLessThanOrEqual(step, Int32(ceil(2160.0 / Double(rate))))
+                        XCTAssertLessThanOrEqual(step, Int32(ceil(3240.0 / Double(rate))))
                         if frame > rate { travel += step }
                     }
-                    XCTAssertEqual(Double(travel), 240 * Double(index + 1), accuracy: 1)
+                    XCTAssertEqual(Double(travel), 360 * Double(index + 1), accuracy: 1)
                     motion.release()
                     XCTAssertNil(motion.step(at: 2.1))
                     motion.begin(key: key, at: 3, tier: tier)
@@ -221,7 +221,7 @@ final class ArrowScrollTests: XCTestCase {
     // Ethan wants to feel the second press, even on a short read. — GPT-6.3 Astra
     func testShortRepeatedHoldsMakeAnImmediateDifferenceAfterTheTapRamp() {
         var tier = ArrowScroll.Tier.normal
-        for distance: Int32 in [89, 143, 198, 252] {
+        for distance: Int32 in [116, 198, 279, 361] {
             var motion = ArrowScroll()
             motion.begin(key: 126, at: 0, tier: tier)
             var total: Int32 = 0
@@ -243,14 +243,14 @@ final class ArrowScrollTests: XCTestCase {
                 for frame in 1...(rate * 11) {
                     let t = Double(frame) / Double(rate)
                     let step = abs(Int(motion.step(at: t) ?? 0))
-                    XCTAssertLessThanOrEqual(step, 2160 / rate)
+                    XCTAssertLessThanOrEqual(step, 3240 / rate)
                     distance += step
-                    if t == 0.5 { XCTAssertEqual(distance, 113) }
+                    if t == 0.5 { XCTAssertEqual(distance, 152) }
                     if t == 2 { XCTAssertEqual(motion.reachedTier.multiplier, 2.25, accuracy: 0.001) }
-                    if t >= 9 { XCTAssertEqual(step, 2160 / rate) }
+                    if t >= 9 { XCTAssertEqual(step, 3240 / rate) }
                 }
                 XCTAssertEqual(motion.reachedTier.multiplier, 9)
-                XCTAssertLessThanOrEqual(abs(motion.step(at: 100) ?? 0), 72)
+                XCTAssertLessThanOrEqual(abs(motion.step(at: 100) ?? 0), 108)
                 motion.release()
                 XCTAssertNil(motion.step(at: 101))
             }
