@@ -43,6 +43,31 @@ import CodexModelBarCore
         XCTAssertTrue(actions.isEmpty)
     }
 
+    func testRepeatedPressChoiceSurvivesDisablingTheMainShortcutAndReopening() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let owner = ArrowScrollController(defaults: defaults)
+        let model = ModelBarSettingsModel(read: {
+            .init(arrowScroll: owner.enabled, fasterArrowHolds: owner.tiersEnabled)
+        }, perform: { action in
+            switch action {
+            case let .fasterArrowHolds(value): owner.tiersEnabled = value
+            case let .arrowScroll(value): owner.enabled = value
+            default: XCTFail("Unexpected action")
+            }
+        })
+        XCTAssertTrue(model.snapshot.fasterArrowHolds)
+        model.send(.fasterArrowHolds(false))
+        XCTAssertTrue(model.snapshot.arrowScroll)
+        model.send(.arrowScroll(false))
+        model.send(.arrowScroll(true))
+        XCTAssertFalse(model.snapshot.fasterArrowHolds)
+        XCTAssertFalse(ArrowScrollController(defaults: defaults).tiersEnabled)
+        model.send(.fasterArrowHolds(true))
+        XCTAssertTrue(ArrowScrollController(defaults: defaults).tiersEnabled)
+    }
+
     func testAnEditReadsBackTheOwnersActualValueAndReportsFailure() {
         struct Refused: LocalizedError { var errorDescription: String? { "Not saved" } }
         var stored = ModelBarSettingsSnapshot()

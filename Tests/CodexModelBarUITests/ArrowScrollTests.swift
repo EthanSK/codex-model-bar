@@ -96,7 +96,7 @@ final class ArrowScrollTests: XCTestCase {
             event.setIntegerValueField(.keyboardEventAutorepeat, value: repeated ? 1 : 0)
             return keys.handle(down ? .keyDown : .keyUp, event) {
                 starts += 1
-                return accepted ? 0 : nil
+                return accepted ? .init(time: 0, continuesTarget: true) : nil
             }
         }
         for flags: CGEventFlags in [[], left, right, .maskShift, left.union(.maskShift)] {
@@ -123,6 +123,99 @@ final class ArrowScrollTests: XCTestCase {
         XCTAssertTrue(try feed(126, down: false))
         XCTAssertFalse(try feed(126, down: false))
         XCTAssertFalse(try feed(0))
+    }
+
+    /// Replay the actual handler with local event objects. Nothing is posted to a keyboard. — GPT-6.3 Astra
+    @discardableResult
+    private func feed(_ keys: inout ArrowScrollKeys, _ type: CGEventType, at ms: UInt64,
+                      key: CGKeyCode = 125, flags: CGEventFlags? = nil, repeated: Bool = false,
+                      sameTarget: Bool = true, admitted: Bool = true) throws -> Bool {
+        let event = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: type == .keyDown))
+        event.flags = flags ?? left
+        event.timestamp = ms * 1_000_000
+        event.setIntegerValueField(.keyboardEventAutorepeat, value: repeated ? 1 : 0)
+        return keys.handle(type, event) {
+            XCTAssertFalse(repeated)
+            return admitted ? .init(time: Double(ms) / 1000, continuesTarget: sameTarget) : nil
+        }
+    }
+
+    func testQuickPressesAndLiftingAfterLongHoldsStepUpAndCapInBothDirections() throws {
+        for key: CGKeyCode in [125, 126] {
+            var keys = ArrowScrollKeys()
+            var ms: UInt64 = 100
+            for index in 0...12 {
+                XCTAssertTrue(try feed(&keys, .keyDown, at: ms, key: key))
+                let expected = min(5, 1 + 0.5 * Double(index))
+                XCTAssertEqual(keys.motion.tier.multiplier, expected)
+                if index >= 2 {
+                    for frame in 1...120 {
+                        _ = keys.motion.step(at: Double(ms) / 1000 + Double(frame) / 60)
+                    }
+                    XCTAssertTrue(try feed(&keys, .keyDown, at: ms + 2000, key: key, repeated: true))
+                    XCTAssertEqual(keys.motion.tier.multiplier, expected)
+                    ms += 2000
+                }
+                ms += 45
+                XCTAssertTrue(try feed(&keys, .keyUp, at: ms, key: key))
+                if index >= 2 { XCTAssertNil(keys.motion.key) }
+                // The timer ends and drops its motion, the physical press history survives.
+                keys.motion = ArrowScroll()
+                ms += index == 3 ? 450 : 140
+            }
+            XCTAssertTrue(try feed(&keys, .keyDown, at: ms + 451, key: key))
+            XCTAssertEqual(keys.motion.tier, .normal)
+        }
+    }
+
+    func testNewGestureNeverBorrowsSpeedFromAnEarlierOne() throws {
+        for interruption in ["direction", "command", "typing", "refused", "changed target", "shift", "no lift", "older"] {
+            var keys = ArrowScrollKeys()
+            try feed(&keys, .keyDown, at: 100)
+            try feed(&keys, .keyUp, at: 180)
+            try feed(&keys, .keyDown, at: 240)
+            XCTAssertEqual(keys.motion.tier.multiplier, 1.5)
+            if interruption != "no lift" { try feed(&keys, .keyUp, at: 290) }
+            switch interruption {
+            case "command": try feed(&keys, .flagsChanged, at: 315, flags: [])
+            case "shift": try feed(&keys, .flagsChanged, at: 315, flags: left.union(.maskShift))
+            case "typing": XCTAssertFalse(try feed(&keys, .keyDown, at: 315, key: 0, flags: []))
+            case "refused": XCTAssertFalse(try feed(&keys, .keyDown, at: 315, admitted: false))
+            default: break
+            }
+            try feed(&keys, .keyDown, at: interruption == "older" ? 289 : 360,
+                     key: interruption == "direction" ? 126 : 125, sameTarget: interruption != "changed target")
+            XCTAssertEqual(keys.motion.tier, .normal, interruption)
+        }
+    }
+
+    func testAllNineSpeedsEaseInFromTheSameTapAndStopOnRelease() {
+        var tier = ArrowScroll.Tier.normal
+        for index in 0..<9 {
+            for key: CGKeyCode in [125, 126] {
+                for rate in [30, 60, 120] {
+                    var motion = ArrowScroll()
+                    motion.begin(key: key, at: 0, tier: tier)
+                    XCTAssertNil(motion.step(at: 0))
+                    var travel: Int32 = 0
+                    for frame in 1...(2 * rate) {
+                        let step = abs(motion.step(at: Double(frame) / Double(rate)) ?? 0)
+                        if frame == 1 { XCTAssertLessThanOrEqual(step, 2) }
+                        XCTAssertLessThanOrEqual(step, Int32(ceil(1000.0 / Double(rate))))
+                        if frame > rate { travel += step }
+                    }
+                    XCTAssertEqual(Double(travel), 200 + 100 * Double(index), accuracy: 1)
+                    motion.release()
+                    XCTAssertNil(motion.step(at: 2.1))
+                    motion.begin(key: key, at: 3, tier: tier)
+                    motion.release()
+                    let tap = (1...rate).map { abs(motion.step(at: 3 + Double($0) / Double(rate)) ?? 0) }
+                    XCTAssertEqual(tap.reduce(0,+), 20)
+                    XCTAssertNil(motion.key)
+                }
+            }
+            tier = tier.next
+        }
     }
 
     func testScrollListenerNeverReceivesMouseOrSelectionEvents() {

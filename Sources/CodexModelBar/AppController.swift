@@ -787,7 +787,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
             downloadsAutomatically: updater?.automaticDownloads ?? false, canCheckForUpdates: updater?.canCheck ?? false,
             hasUpdater: updater != nil, hasSetupInProgress: hasClaudeSetupInProgress,
             opensAtLogin: SMAppService.mainApp.status == .enabled, focusesInputOnChatClick: paneClickFocus.isEnabled,
-            hasPaneClickFocus: paneClickFocus.ownsCodexFocus, arrowScroll: arrowScroll.enabled)
+            hasPaneClickFocus: paneClickFocus.ownsCodexFocus, arrowScroll: arrowScroll.enabled,
+            fasterArrowHolds: arrowScroll.tiersEnabled)
     }
 
     /// Both entry points change their existing owner, then read back the confirmed value. — GPT-6.1 Sol
@@ -807,6 +808,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         case let .openAtLogin(enabled): try setLoginItem(enabled)
         case let .focusInputOnChatClick(enabled): paneClickFocus.setEnabled(enabled)
         case let .arrowScroll(enabled): setArrowScroll(enabled)
+        case let .fasterArrowHolds(enabled):
+            arrowScroll.tiersEnabled = enabled
+            refreshArrowScroll()
         }
     }
 

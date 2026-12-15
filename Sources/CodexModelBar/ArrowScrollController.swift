@@ -15,6 +15,11 @@ final class ArrowScrollController {
         }
     }
 
+    var tiersEnabled: Bool {
+        get { defaults.object(forKey: ArrowScroll.tiersPreference) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: ArrowScroll.tiersPreference) }
+    }
+
     init(defaults: UserDefaults = .standard) { self.defaults = defaults }
     deinit { stop() }
 
@@ -25,9 +30,9 @@ final class ArrowScrollController {
         let flow = NSRunningApplication.runningApplications(withBundleIdentifier: AppInfo.agentFlowBundleID)
         let flowPID = flow.count == 1 ? flow[0].processIdentifier : nil
         let context = Context(pid: pid, flowPID: flowPID, window: window.id, bounds: window.bounds, knownInput: knownInput)
-        if let session, session.refresh(context) { return }
+        if let session, session.tiersEnabled == tiersEnabled, session.refresh(context) { return }
         stop()
-        session = Session(context)
+        session = Session(context, tiersEnabled: tiersEnabled)
     }
 
     private func stop() {
@@ -41,13 +46,15 @@ final class ArrowScrollController {
         private let current: OSAllocatedUnfairLock<Context?>
         private var tap: Tap?
         private let loop = OSAllocatedUnfairLock<CFRunLoop?>(initialState: nil)
+        let tiersEnabled: Bool
         private var keys = ArrowScrollKeys()
         private var target: ArrowScrollTarget?
         private var timer: Timer?
         private var checkedAt: TimeInterval = 0
         private var presses: UInt32 = 0
 
-        init(_ context: Context) {
+        init(_ context: Context, tiersEnabled: Bool) {
+            self.tiersEnabled = tiersEnabled
             current = OSAllocatedUnfairLock(initialState: context)
             tap = Tap { [weak self] type, event in
                 autoreleasepool { self?.handle(type, event) ?? false }
@@ -94,6 +101,7 @@ final class ArrowScrollController {
                 guard let context = liveContext(), let selected = ArrowScrollTarget.resolve(context),
                       let latest = liveContext(), latest.window == context.window, latest.bounds == context.bounds,
                       before == mousePresses else { return nil }
+                let continues = tiersEnabled && presses == before && target?.matches(selected) == true
                 presses = before
                 target = selected
                 checkedAt = now
@@ -101,10 +109,16 @@ final class ArrowScrollController {
                 let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in autoreleasepool { self?.advance() } }
                 self.timer = timer
                 RunLoop.current.add(timer, forMode: .default)
-                Log.info("arrow-scroll started source=\(selected.recipient == context.pid ? "codex" : "flow") window=\(context.window)")
-                return checkedAt
+                return .init(time: checkedAt, continuesTarget: continues)
             }
-            if timer != nil && keys.motion.key == nil { cancel() }
+            if consumed, type == .keyDown, event.getIntegerValueField(.keyboardEventAutorepeat) == 0,
+               let target, let context = current.withLock({ $0 }) {
+                Log.info("arrow-scroll started source=\(target.recipient == context.pid ? "codex" : "flow") window=\(target.window) speed=\(keys.motion.tier.multiplier)x")
+            }
+            if keys.motion.key == nil {
+                if timer != nil { finishMotion() }
+                if !keys.canContinue { target = nil }
+            }
             return consumed
         }
 
@@ -121,14 +135,14 @@ final class ArrowScrollController {
             guard let target, let context = liveContext(), context.window == target.window,
                   mousePresses == presses else { cancel(); return }
             if !keys.motion.finishing && !stillHeld() { keys.motion.release() }
-            guard keys.motion.key != nil else { cancel(); return }
+            guard keys.motion.key != nil else { finishMotion(); return }
             if now - checkedAt >= 0.1 {
                 guard let fresh = ArrowScrollTarget.resolve(context), target.matches(fresh),
                       presses == mousePresses else { cancel(); return }
                 checkedAt = now
             }
             if let points = keys.motion.step(at: now), !send(points, to: target) { cancel(); return }
-            if keys.motion.key == nil { cancel() }
+            if keys.motion.key == nil { finishMotion() }
         }
 
         private func stillHeld() -> Bool {
@@ -146,11 +160,17 @@ final class ArrowScrollController {
             return true
         }
 
-        private func cancel() {
+        private func finishMotion() {
             timer?.invalidate()
             timer = nil
             keys.motion = ArrowScroll()
+            // The next admitted press can compare identities, never reuse a stale destination.
+            if !keys.canContinue { target = nil }
+        }
+
+        private func cancel() {
             target = nil
+            finishMotion()
         }
     }
 

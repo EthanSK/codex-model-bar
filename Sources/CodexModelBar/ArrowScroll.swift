@@ -6,9 +6,19 @@ import CodexModelBarCore
 struct ArrowScroll {
     static let title = "Scroll the chat with left ⌘ + ↑ or ↓"
     static let preference = "scrollChatWithLeftCommand"
+    static let tiersPreference = "speedUpRepeatedArrowHolds"
     static let leftCommand = CGEventFlags(rawValue: 0x8) // NX_DEVICELCMDKEYMASK
     static let tapDistance: Int32 = 20
     static let pointsPerSecond: Double = 200
+    /// Only the held part speeds up. A quick tap always travels the same distance. — GPT-6.3 Astra
+    struct Tier: Equatable {
+        static let normal = Tier(multiplier: 1)
+        let multiplier: Double
+        private init(multiplier: Double) { self.multiplier = multiplier }
+        var next: Self { Tier(multiplier: min(5, multiplier + 0.5)) }
+    }
+
+    private(set) var tier: Tier = .normal
     private(set) var key: CGKeyCode?
     private(set) var finishing = false
     private var last: TimeInterval = 0
@@ -33,10 +43,11 @@ struct ArrowScroll {
         }
     }
 
-    mutating func begin(key: CGKeyCode, at now: TimeInterval) {
+    mutating func begin(key: CGKeyCode, at now: TimeInterval, tier: Tier = .normal) {
         self = ArrowScroll()
         guard Self.direction(key) != nil else { return }
         self.key = key
+        self.tier = tier
         last = now
     }
 
@@ -50,9 +61,15 @@ struct ArrowScroll {
         elapsed += min(now - last, 1.0 / 30)
         last = now
         // Integrate a short acceleration ramp so the speed is independent of refresh rate.
+        func travelTime(_ duration: TimeInterval, ramp: TimeInterval) -> Double {
+            let time = min(duration, ramp)
+            return time * time / (2 * ramp) + duration - time
+        }
         let ramp = 0.06
-        let time = min(elapsed, ramp)
-        let distance = Self.pointsPerSecond * (time * time / (2 * ramp) + elapsed - time)
+        let tapTime = Double(Self.tapDistance) / Self.pointsPerSecond + ramp / 2
+        let held = max(0, elapsed - tapTime)
+        let extra = (tier.multiplier - 1) * travelTime(held, ramp: 0.12)
+        let distance = Self.pointsPerSecond * (travelTime(elapsed, ramp: ramp) + extra)
         var next = Int32(distance.rounded())
         if finishing {
             // Ease the final few points of a tap. Releasing a sustained hold stops immediately.

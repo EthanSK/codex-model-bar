@@ -16,13 +16,14 @@ struct ModelBarSettingsSnapshot: Equatable {
     var focusesInputOnChatClick = false
     var hasPaneClickFocus = false
     var arrowScroll = true
+    var fasterArrowHolds = true
 }
 
 /// Settings actions deliberately exclude model selection, speed changes, draft editing and Send. — GPT-6.1 Sol
 enum ModelBarSettingsAction: Equatable {
     case showModel(String, Bool)
     case refreshModels, setupClaude, setupGemini
-    case arrowScroll(Bool)
+    case arrowScroll(Bool), fasterArrowHolds(Bool)
     case showOutline(Bool), outlineColor(ComposerOutlineStyle.Color)
     case outlineThickness(ComposerOutlineStyle.Thickness), outlineGlow(Bool)
     case checkForUpdates, automaticChecks(Bool), automaticDownloads(Bool), openAtLogin(Bool), focusInputOnChatClick(Bool)
@@ -147,6 +148,9 @@ private struct ModelBarSettingsView: View {
                 Toggle(ArrowScroll.title, isOn: binding(\.arrowScroll, action: ModelBarSettingsAction.arrowScroll))
                     .disabled(!settings.snapshot.hasPaneClickFocus)
                     .help("Tap to scroll a little or hold to keep scrolling. Turn off to jump to the start or end of your draft instead.")
+                Toggle("Scroll faster on repeated presses", isOn: binding(\.fasterArrowHolds, action: ModelBarSettingsAction.fasterArrowHolds))
+                    .disabled(!settings.snapshot.hasPaneClickFocus || !settings.snapshot.arrowScroll)
+                    .help("Keep left ⌘ down. Lift the arrow briefly, then hold it again to add ½× speed, up to 5×. Pause or change direction to start over.")
             }
             SwiftUI.Section("Updates") {
                 Toggle("Check for updates automatically", isOn: binding(\.checksAutomatically, action: ModelBarSettingsAction.automaticChecks))

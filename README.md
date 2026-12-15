@@ -37,6 +37,8 @@ For local agent installs, follow the canonical [temporary-staging rule](/Users/e
 
 **Scroll the focused chat** with left ⌘ + ↑ or ↓. Tap to move a little. Hold to ease into a steady scroll, then release either key to stop. The pointer can stay anywhere. This also works when Agent Flow’s typing box has the keyboard and the Codex composer is still focused in its pane.
 
+**To speed up**, keep left ⌘ down. Lift the arrow and press it again within 450 ms, even after a long hold. Hold the last press to scroll faster. Each quick re-press adds ½× speed, from 1× up to 5×. For example, press twice and hold for 1½× or three times and hold for 2×. A pause, a direction change or releasing left ⌘ starts over. For one steady speed, turn off **Scroll faster on repeated presses** in Settings → General.
+
 Plain arrows still navigate message history. While this shortcut is on, left ⌘ + ↑ or ↓ scrolls instead of moving to the start or end of a draft. Use right ⌘ for the usual Mac shortcut, or turn off **Scroll the chat with left ⌘ + ↑ or ↓** in Settings → General or the toolbar’s right-click menu.
 
 Clicking chat text focuses that pane's input, in the main or side chat. On the first click on message text, Model Bar lets the macOS double-click interval finish so it can recognise a selection before moving the caret. Click directly in the input to type or paste immediately. Blank space keeps its usual timing. Buttons, links and other editors keep their normal behaviour.
