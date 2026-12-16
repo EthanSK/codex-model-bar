@@ -157,10 +157,10 @@ private struct ModelBarSettingsView: View {
                     .help("Point at a chat or browser and scroll in any direction without clicking. Turn off to scroll the focused chat with ↑ or ↓.")
                 Toggle("Scroll faster as you hold the arrow", isOn: binding(\.accelerateArrowHolds, action: ModelBarSettingsAction.accelerateArrowHolds))
                     .disabled(!settings.snapshot.hasPaneClickFocus || !settings.snapshot.arrowScroll)
-                    .help("After a short hold, scrolling gradually speeds up to 9×. Release the arrow to stop.")
+                    .help("Scrolling speeds up as soon as you hold the arrow. Release the arrow to stop.")
                 Toggle("Scroll faster on repeated presses", isOn: binding(\.fasterArrowHolds, action: ModelBarSettingsAction.fasterArrowHolds))
                     .disabled(!settings.snapshot.hasPaneClickFocus || !settings.snapshot.arrowScroll)
-                    .help("Keep both ⌘ keys down. Briefly lift and hold the arrow again to go one step faster, up to 9×. Pause or change direction to start over.")
+                    .help("Keep both ⌘ keys down. Briefly lift and hold the arrow again to go one step faster. Pause or change direction to start over.")
             }
             SwiftUI.Section("Updates") {
                 Toggle("Check for updates automatically", isOn: binding(\.checksAutomatically, action: ModelBarSettingsAction.automaticChecks))

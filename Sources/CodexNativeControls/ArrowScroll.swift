@@ -8,11 +8,12 @@ public struct ArrowScroll {
     public static let tapDistance: Int32 = 20
     // Keep the same gentle tap even when Ethan wants faster base scrolling. — GPT-6.3 Astra
     private static let tapSpeed: Double = 240
-    // “Base scroll speed” is the initial 1× rate on either axis.
+    // Keep the size of each speed step independent of the starting speed.
     public static let pointsPerSecond: Double = 1_440
-    /// A re-press selects a fixed speed. The first press starts at 1×. — GPT-6.3 Astra
+    /// A re-press selects a fixed speed. — GPT-6.3 Astra
     public struct Tier: Equatable {
-        public static let normal = Tier(multiplier: 1)
+        // Ethan wants a slightly slower start, still accelerating from the first frame.
+        public static let normal = Tier(multiplier: 1_320 / ArrowScroll.pointsPerSecond)
         public let multiplier: Double
         private init(multiplier: Double) { self.multiplier = multiplier }
         public static let ceiling: Double = 9
@@ -28,7 +29,6 @@ public struct ArrowScroll {
     private var last: TimeInterval = 0
     private var elapsed: TimeInterval = 0
     private var accelerates = false
-    // Ethan wants acceleration from the doubled base speed, starting immediately.
     private var acceleratingTime: Double { accelerates && !finishing ? elapsed : 0 }
     public var reachedTier: Tier { tier.raised(by: acceleratingTime) }
     private var delivered: Int32 = 0
