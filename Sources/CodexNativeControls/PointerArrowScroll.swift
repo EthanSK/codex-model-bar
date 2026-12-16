@@ -59,14 +59,7 @@ public final class PointerArrowScroll {
             stop()
             return
         }
-        if !keys.motion.finishing {
-            let held = ArrowScroll.canHold(arrowDown: CGEventSource.keyState(.hidSystemState, key: key),
-                                            leftDown: CGEventSource.keyState(.hidSystemState, key: 55),
-                                            flags: CGEventSource.flagsState(.hidSystemState))
-            if !held || (keys.needsBoth(key) && !CGEventSource.keyState(.hidSystemState, key: 54)) {
-                keys.releaseMotion()
-            }
-        }
+        if !keys.motion.finishing && !keys.stillHeld() { keys.releaseMotion() }
         if let points = keys.motion.step(at: now) {
             guard let point = CGEvent(source: nil)?.location,
                   let wheel = ArrowScroll.pointerWheel(points, key: key, at: point),

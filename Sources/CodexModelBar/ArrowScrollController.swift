@@ -205,7 +205,7 @@ final class ArrowScrollController {
                 cancel()
                 return
             }
-            if !keys.motion.finishing && !stillHeld() { keys.releaseMotion() }
+            if !keys.motion.finishing && !keys.stillHeld() { keys.releaseMotion() }
             guard keys.motion.key != nil else { finishMotion(); return }
             let paused = hold.pausedAt != nil
             if paused && now - checkedAt < 0.04 { return }
@@ -215,7 +215,7 @@ final class ArrowScrollController {
                 guard presses == mousePresses else { cancel(); return }
                 checkedAt = now
                 let decision = hold.check(result, against: target, at: checkedAt,
-                                          released: keys.motion.finishing || !stillHeld())
+                                          released: keys.motion.finishing || !keys.stillHeld())
                 guard case .resume = decision, case .success(let fresh) = result else {
                     let reason: String
                     if case .failure(let miss) = result { reason = miss.rawValue }
@@ -252,14 +252,6 @@ final class ArrowScrollController {
                 }
             }
             if keys.motion.key == nil { finishMotion() }
-        }
-
-        private func stillHeld() -> Bool {
-            guard let key = keys.motion.key else { return false }
-            return CGEventSource.keyState(.hidSystemState, key: 54)
-                && ArrowScroll.canHold(arrowDown: CGEventSource.keyState(.hidSystemState, key: key),
-                                       leftDown: CGEventSource.keyState(.hidSystemState, key: 55),
-                                       flags: CGEventSource.flagsState(.hidSystemState))
         }
 
         private func send(_ points: Int32, at point: CGPoint, to target: ArrowScrollTarget) -> Bool {

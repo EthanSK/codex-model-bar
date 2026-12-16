@@ -15,10 +15,24 @@ public struct ArrowScrollKeys {
     }
 
     // Left Command compatibility is vertical only. Never take over line navigation.
-    func needsBoth(_ key: CGKeyCode) -> Bool { bothCommands || ArrowScroll.isHorizontal(key) }
+    private func needsBoth(_ key: CGKeyCode) -> Bool { bothCommands || ArrowScroll.isHorizontal(key) }
 
     private func matches(_ flags: CGEventFlags, key: CGKeyCode? = nil) -> Bool {
         ArrowScroll.matches(flags) && (!(key.map(needsBoth) ?? bothCommands) || flags.contains(Self.rightCommand))
+    }
+
+    // Ethan's remapped W/A/S/D holds report both Command flags even when macOS
+    // reports key 54 up. Require a live Command key and use the flags for its sides.
+    // With no side flags check each required key. Always check the live arrow.
+    // Found and fixed by GPT-6.3 Astra.
+    public func stillHeld(flags: CGEventFlags = CGEventSource.flagsState(.hidSystemState),
+                          isDown: (CGKeyCode) -> Bool = { CGEventSource.keyState(.hidSystemState, key: $0) }) -> Bool {
+        guard let key = motion.key, isDown(key) else { return false }
+        if !flags.intersection([ArrowScroll.leftCommand, Self.rightCommand]).isEmpty {
+            return matches(flags, key: key) && (isDown(55) || (flags.contains(Self.rightCommand) && isDown(54)))
+        }
+        return ArrowScroll.canHold(arrowDown: true, leftDown: isDown(55), flags: flags)
+            && (!needsBoth(key) || isDown(54))
     }
 
     public static let mask = [CGEventType.keyDown, .keyUp, .flagsChanged]

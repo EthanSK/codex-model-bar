@@ -86,6 +86,35 @@ final class ArrowScrollTests: XCTestCase {
         }
     }
 
+    func testRemappedHoldSurvivesMissingRightKeyStateAndStillStopsOnRelease() throws {
+        let both = left.union(right)
+        for code: CGKeyCode in [123, 124, 125, 126] {
+            var keys = ArrowScrollKeys(bothCommands: true, horizontal: true)
+            XCTAssertTrue(try feed(&keys, .keyDown, at: 0, key: code, flags: both))
+            let held: (CGKeyCode) -> Bool = { $0 == code || $0 == 55 }
+            XCTAssertTrue(keys.stillHeld(flags: both, isDown: held))
+            XCTAssertTrue(keys.stillHeld(flags: both, isDown: { $0 == code || $0 == 54 }))
+            XCTAssertFalse(keys.stillHeld(flags: both, isDown: { $0 == code }))
+            XCTAssertFalse(keys.stillHeld(flags: left, isDown: held))
+            XCTAssertFalse(keys.stillHeld(flags: right, isDown: held))
+            XCTAssertFalse(keys.stillHeld(flags: both.union(.maskShift), isDown: held))
+            XCTAssertFalse(keys.stillHeld(flags: both, isDown: { $0 != code }))
+            XCTAssertFalse(keys.stillHeld(flags: .maskCommand, isDown: held))
+            XCTAssertTrue(keys.stillHeld(flags: .maskCommand, isDown: { _ in true }))
+            var travel = 0
+            for frame in 1...120 {
+                if !keys.stillHeld(flags: both, isDown: held) { keys.releaseMotion() }
+                travel += abs(Int(keys.motion.step(at: Double(frame) / 60) ?? 0))
+            }
+            XCTAssertGreaterThan(travel, 1400)
+            XCTAssertTrue(try feed(&keys, .keyUp, at: 2000, key: code, flags: both))
+            XCTAssertNil(keys.motion.step(at: 2.01))
+            XCTAssertTrue(try feed(&keys, .keyDown, at: 2100, key: code, flags: both))
+            XCTAssertEqual(keys.motion.tier.multiplier, 3.25, accuracy: 0.001)
+            XCTAssertEqual(abs(try XCTUnwrap(keys.motion.step(at: 2.1 + 1.0 / 60))), 39)
+        }
+    }
+
     func testHoldEndsEvenIfKeyUpWasDeliveredToADifferentApp() {
         XCTAssertTrue(ArrowScroll.canHold(arrowDown: true, leftDown: true, flags: .maskCommand))
         XCTAssertFalse(ArrowScroll.canHold(arrowDown: false, leftDown: true, flags: left))
