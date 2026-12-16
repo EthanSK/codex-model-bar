@@ -7,6 +7,7 @@ final class ArrowScrollTests: XCTestCase {
     private let left: CGEventFlags = [.maskCommand, .init(rawValue: 0x08)]
     private let right: CGEventFlags = [.maskCommand, .init(rawValue: 0x10)]
     private let window = CGRect(x: -1600, y: -400, width: 1500, height: 1000)
+    private let expectedBase = 1_440.0
     private let quickSpeeds: [Double] = [1, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9]
 
     func testLeftCommandOnlyAndKarabinerOptionalModifiers() {
@@ -39,7 +40,7 @@ final class ArrowScrollTests: XCTestCase {
             XCTAssertTrue(try feed(&keys, .keyDown, at: 160, key: code, flags: both))
             XCTAssertEqual(keys.motion.tier.multiplier, 2.5)
             let step = try XCTUnwrap(keys.motion.step(at: 0.160 + 1.0 / 60))
-            XCTAssertEqual(step, Int32(sign * 30))
+            XCTAssertEqual(step, Int32(sign * 60))
             let point = CGPoint(x: -530, y: 325)
             let wheel = try XCTUnwrap(ArrowScroll.pointerWheel(step, key: code, at: point))
             XCTAssertEqual(wheel.type, .scrollWheel)
@@ -111,7 +112,7 @@ final class ArrowScrollTests: XCTestCase {
             XCTAssertNil(keys.motion.step(at: 2.01))
             XCTAssertTrue(try feed(&keys, .keyDown, at: 2100, key: code, flags: both))
             XCTAssertEqual(keys.motion.tier.multiplier, 3.25, accuracy: 0.001)
-            XCTAssertEqual(abs(try XCTUnwrap(keys.motion.step(at: 2.1 + 1.0 / 60))), 39)
+            XCTAssertEqual(abs(try XCTUnwrap(keys.motion.step(at: 2.1 + 1.0 / 60))), 78)
         }
     }
 
@@ -269,24 +270,25 @@ final class ArrowScrollTests: XCTestCase {
         XCTAssertEqual(aim.check(resized.points, at: 0.1, revalidate: true) { $0 == moved }, .verified(moved))
     }
 
-    func testTapAndHoldBothWaysAtDifferentFrameRates() {
+    func testTapAndHoldAllDirectionsAtDifferentFrameRates() {
         for rate in [30, 60, 120] {
-            for key: CGKeyCode in [125, 126] {
+            for (key, opposite) in [(123, 124), (124, 123), (125, 126), (126, 125)] {
                 var motion = ArrowScroll()
-                let sign: Int32 = key == 126 ? 1 : -1
-                motion.begin(key: key, at: 0, accelerates: false)
+                let sign: Int32 = key == 123 || key == 126 ? 1 : -1
+                motion.begin(key: CGKeyCode(key), at: 0, accelerates: false)
                 XCTAssertNil(motion.step(at: 0))
                 var total: Int32 = 0
                 for frame in 1...rate {
                     let step = motion.step(at: Double(frame) / Double(rate)) ?? 0
-                    XCTAssertTrue((0...24).contains(sign * step))
+                    XCTAssertTrue((0...Int32(expectedBase / Double(rate))).contains(sign * step))
                     if frame == 1 { XCTAssertLessThanOrEqual(abs(step), rate == 30 ? 2 : 1) }
+                    if frame > rate / 4 { XCTAssertEqual(sign * step, Int32(expectedBase / Double(rate))) }
                     total += step
                 }
-                XCTAssertEqual(Double(total), 629.6 * Double(sign), accuracy: 1)
+                XCTAssertEqual(Double(total), 1_224.8 * Double(sign), accuracy: 1)
                 motion.release()
                 XCTAssertNil(motion.step(at: 3))
-                motion.begin(key: key == 125 ? 126 : 125, at: 4)
+                motion.begin(key: CGKeyCode(opposite), at: 4)
                 XCTAssertEqual(motion.step(at: 10), -sign * 2)
                 XCTAssertLessThanOrEqual(abs(motion.step(at: 12) ?? 0), 8)
             }
@@ -428,12 +430,12 @@ final class ArrowScrollTests: XCTestCase {
                         let step = abs(motion.step(at: Double(frame) / Double(rate)) ?? 0)
                         if frame == 1 {
                             if index == 0 { XCTAssertLessThanOrEqual(step, 2) }
-                            else { XCTAssertEqual(step, Int32(720 * speed / Double(rate))) }
+                            else { XCTAssertEqual(step, Int32(expectedBase * speed / Double(rate))) }
                         }
-                        XCTAssertLessThanOrEqual(step, Int32(ceil(6480.0 / Double(rate))))
+                        XCTAssertLessThanOrEqual(step, Int32(ceil(expectedBase * 9 / Double(rate))))
                         if frame > rate { travel += step }
                     }
-                    XCTAssertEqual(Double(travel), 720 * speed, accuracy: 1)
+                    XCTAssertEqual(Double(travel), expectedBase * speed, accuracy: 1)
                     motion.release()
                     XCTAssertNil(motion.step(at: 2.1))
                     motion.begin(key: key, at: 3, tier: tier)
@@ -450,7 +452,7 @@ final class ArrowScrollTests: XCTestCase {
     // Ethan wants to feel the second press, even on a short read. — GPT-6.3 Astra
     func testShortRepeatedHoldsSkipTheTapRamp() {
         var tier = ArrowScroll.Tier.normal
-        for distance: Int32 in [198, 720, 1008, 1296] {
+        for distance: Int32 in [361, 1_440, 2_016, 2_592] {
             var motion = ArrowScroll()
             motion.begin(key: 126, at: 0, tier: tier)
             var total: Int32 = 0
@@ -472,14 +474,14 @@ final class ArrowScrollTests: XCTestCase {
                 for frame in 1...(rate * 11) {
                     let t = Double(frame) / Double(rate)
                     let step = abs(Int(motion.step(at: t) ?? 0))
-                    XCTAssertLessThanOrEqual(step, 6480 / rate)
+                    XCTAssertLessThanOrEqual(step, Int(expectedBase) * 9 / rate)
                     distance += step
-                    if t == 0.5 { XCTAssertEqual(distance, 270) }
+                    if t == 0.5 { XCTAssertEqual(distance, 505) }
                     if t == 2 { XCTAssertEqual(motion.reachedTier.multiplier, 2.25, accuracy: 0.001) }
-                    if t >= 9 { XCTAssertEqual(step, 6480 / rate) }
+                    if t >= 9 { XCTAssertEqual(step, Int(expectedBase) * 9 / rate) }
                 }
                 XCTAssertEqual(motion.reachedTier.multiplier, 9)
-                XCTAssertLessThanOrEqual(abs(motion.step(at: 100) ?? 0), 216)
+                XCTAssertLessThanOrEqual(abs(motion.step(at: 100) ?? 0), Int32(expectedBase * 9 / 30))
                 motion.release()
                 XCTAssertNil(motion.step(at: 101))
             }
@@ -498,7 +500,7 @@ final class ArrowScrollTests: XCTestCase {
             try feed(&keys, .keyUp, at: 2010)
             try feed(&keys, .keyDown, at: 2310)
             XCTAssertEqual(keys.motion.tier.multiplier, 3.25, accuracy: 0.001)
-            XCTAssertEqual(keys.motion.step(at: 2.31 + 1.0 / 60), -39)
+            XCTAssertEqual(keys.motion.step(at: 2.31 + 1.0 / 60), -78)
             try feed(&keys, .keyUp, at: 2350)
             try feed(&keys, .keyDown, at: 2900)
             XCTAssertEqual(keys.motion.tier, .normal)
@@ -521,7 +523,7 @@ final class ArrowScrollTests: XCTestCase {
                             if frame == 1 { XCTAssertLessThanOrEqual(abs(dy), 2) }
                         } else {
                             let speed = quickSpeeds[min(press, quickSpeeds.count - 1)]
-                            XCTAssertEqual(dy, Int32(Double(sign * 720) * speed / Double(rate)))
+                            XCTAssertEqual(dy, Int32(Double(sign) * expectedBase * speed / Double(rate)))
                         }
                     }
                     try feed(&keys, .keyUp, at: ms + 400, key: key)
@@ -542,11 +544,11 @@ final class ArrowScrollTests: XCTestCase {
             for frame in 1...30 { _ = keys.motion.step(at: Double(frame) / 60) }
             try feed(&keys, .keyUp, at: 500)
             try feed(&keys, .keyDown, at: 600)
-            XCTAssertEqual(keys.motion.step(at: 0.6 + 1.0 / 120), -15)
+            XCTAssertEqual(keys.motion.step(at: 0.6 + 1.0 / 120), -30)
             try feed(&keys, .keyUp, at: 610)
             XCTAssertNil(keys.motion.step(at: 0.62))
             try feed(&keys, .keyDown, at: 700, sameTarget: !newPane)
-            XCTAssertEqual(keys.motion.step(at: 0.7 + 1.0 / 60), newPane ? -1 : -42)
+            XCTAssertEqual(keys.motion.step(at: 0.7 + 1.0 / 60), newPane ? -1 : -84)
         }
     }
 
@@ -567,7 +569,7 @@ final class ArrowScrollTests: XCTestCase {
                     XCTAssertNil(keys.motion.step(at: start))
                     var travel: Int32 = 0
                     let speed = quickSpeeds[presses - 1]
-                    let step = Int32((key == 125 ? -720 : 720) * speed / Double(rate))
+                    let step = Int32((key == 125 ? -expectedBase : expectedBase) * speed / Double(rate))
                     for frame in 1...(rate * 2) {
                         let dy = keys.motion.step(at: start + Double(frame) / Double(rate)) ?? 0
                         if frame == 1 || frame == rate * 2 { XCTAssertEqual(dy, step) }
@@ -610,11 +612,11 @@ final class ArrowScrollTests: XCTestCase {
         try feed(&keys, .keyUp, at: 2000)
         try feed(&keys, .keyDown, at: 2100)
         for i in 1...120 {
-            XCTAssertEqual(keys.motion.step(at: 2.1 + Double(i) / 60), -39)
+            XCTAssertEqual(keys.motion.step(at: 2.1 + Double(i) / 60), -78)
         }
         try feed(&keys, .keyUp, at: 4100)
         try feed(&keys, .keyDown, at: 4200)
-        XCTAssertEqual(keys.motion.step(at: 4.2 + 1.0 / 60), -51)
+        XCTAssertEqual(keys.motion.step(at: 4.2 + 1.0 / 60), -102)
         try feed(&keys, .keyUp, at: 4250)
         try feed(&keys, .keyDown, at: 4701)
         for i in 1...120 { _ = keys.motion.step(at: 4.701 + Double(i) / 60) }

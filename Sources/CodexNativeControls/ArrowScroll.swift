@@ -8,7 +8,8 @@ public struct ArrowScroll {
     public static let tapDistance: Int32 = 20
     // Keep the same gentle tap even when Ethan wants faster base scrolling. — GPT-6.3 Astra
     private static let tapSpeed: Double = 240
-    public static let pointsPerSecond: Double = 720
+    // “Base scroll speed” is the steady 1× hold on either axis, before speed boosts.
+    public static let pointsPerSecond: Double = 1_440
     /// A re-press selects a fixed speed. The first press starts at 1×. — GPT-6.3 Astra
     public struct Tier: Equatable {
         public static let normal = Tier(multiplier: 1)
