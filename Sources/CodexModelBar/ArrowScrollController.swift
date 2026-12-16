@@ -16,6 +16,11 @@ final class ArrowScrollController {
         }
     }
 
+    var followsPointer: Bool {
+        get { defaults.object(forKey: "arrowScrollFollowsPointer") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "arrowScrollFollowsPointer") }
+    }
+
     var tiersEnabled: Bool {
         get { defaults.object(forKey: ArrowScroll.tiersPreference) as? Bool ?? true }
         set { defaults.set(newValue, forKey: ArrowScroll.tiersPreference) }
@@ -36,9 +41,10 @@ final class ArrowScrollController {
         let flow = NSRunningApplication.runningApplications(withBundleIdentifier: AppInfo.agentFlowBundleID)
         let flowPID = flow.count == 1 ? flow[0].processIdentifier : nil
         let context = Context(pid: pid, flowPID: flowPID, window: window.id, bounds: window.bounds, visibleInput: visibleInput)
-        if let session, session.tiersEnabled == tiersEnabled, session.accelerates == accelerates, session.refresh(context) { return }
+        if let session, session.tiersEnabled == tiersEnabled, session.accelerates == accelerates,
+           session.followsPointer == followsPointer, session.refresh(context) { return }
         stop()
-        session = Session(context, tiersEnabled: tiersEnabled, accelerates: accelerates)
+        session = Session(context, tiersEnabled: tiersEnabled, accelerates: accelerates, followsPointer: followsPointer)
     }
 
     private func stop() {
@@ -54,7 +60,9 @@ final class ArrowScrollController {
         private let loop = OSAllocatedUnfairLock<CFRunLoop?>(initialState: nil)
         let tiersEnabled: Bool
         let accelerates: Bool
-        private var keys = ArrowScrollKeys()
+        private var keys = ArrowScrollKeys(bothCommands: true)
+        private var pointer: PointerArrowScroll?
+        var followsPointer: Bool { pointer != nil }
         private let resolver = ArrowScrollTarget.Resolver()
         private var aim = ArrowScroll.Aim()
         private var hold = ArrowScrollTarget.Hold()
@@ -64,10 +72,15 @@ final class ArrowScrollController {
         private var presses: UInt32 = 0
         private var firstWheelSince: TimeInterval?
 
-        init(_ context: Context, tiersEnabled: Bool, accelerates: Bool) {
+        init(_ context: Context, tiersEnabled: Bool, accelerates: Bool, followsPointer: Bool) {
             self.accelerates = accelerates
             self.tiersEnabled = tiersEnabled
             current = OSAllocatedUnfairLock(initialState: context)
+            if followsPointer {
+                pointer = PointerArrowScroll(speedSteps: tiersEnabled, accelerates: accelerates) { [weak self] in
+                    self?.keyboardOwner()
+                }
+            }
             tap = ArrowScrollTap { [weak self] type, event in
                 autoreleasepool { self?.handle(type, event) ?? false }
             }
@@ -77,7 +90,7 @@ final class ArrowScrollController {
                 Thread.current.name = "Model Bar arrow scrolling"
                 let worker = CFRunLoopGetCurrent()!
                 loop.withLock { $0 = worker }
-                defer { loop.withLock { $0 = nil }; cancel() }
+                defer { loop.withLock { $0 = nil }; pointer?.stop(); cancel() }
                 guard current.withLock({ $0 != nil }) else { return }
                 CFRunLoopAddSource(worker, tap.source, .defaultMode)
                 CFRunLoopRun()
@@ -108,6 +121,11 @@ final class ArrowScrollController {
         }
 
         private func handle(_ type: CGEventType, _ event: CGEvent) -> Bool {
+            if let pointer {
+                let consumed = pointer.handle(type, event)
+                recoverIfDisabled(type)
+                return consumed
+            }
             let consumed = keys.handle(type, event) {
                 let began = now
                 let before = mousePresses
@@ -143,6 +161,11 @@ final class ArrowScrollController {
                 if timer != nil { finishMotion() }
                 if !keys.canContinue { target = nil }
             }
+            recoverIfDisabled(type)
+            return consumed
+        }
+
+        private func recoverIfDisabled(_ type: CGEventType) {
             // ArrowScrollKeys has now dropped any missed keys. Recover this tap
             // like the pane click listener without waiting for the trust poll.
             // Found by GPT-6.3 Astra and Claude Opus 5.5. Fixed by GPT-6.3 Astra.
@@ -151,7 +174,6 @@ final class ArrowScrollController {
                 CGEvent.tapEnable(tap: port, enable: true)
                 Self.record("listener-reset timeout=\(type == .tapDisabledByTimeout) enabled=\(CGEvent.tapIsEnabled(tap: port))")
             }
-            return consumed
         }
 
         private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
@@ -163,11 +185,16 @@ final class ArrowScrollController {
             logQueue.async { Log.info("arrow-scroll \(message)") }
         }
 
-        private func liveContext() -> Context? {
+        private func keyboardOwner() -> pid_t? {
             guard let context = current.withLock({ $0 }), !AX.hasQueuedAction,
                   let front = NSWorkspace.shared.frontmostApplication?.processIdentifier,
                   front == context.pid || front == context.flowPID else { return nil }
-            return context
+            return front
+        }
+
+        private func liveContext() -> Context? {
+            guard keyboardOwner() != nil else { return nil }
+            return current.withLock { $0 }
         }
 
         private func advance() {
@@ -229,7 +256,8 @@ final class ArrowScrollController {
 
         private func stillHeld() -> Bool {
             guard let key = keys.motion.key else { return false }
-            return ArrowScroll.canHold(arrowDown: CGEventSource.keyState(.hidSystemState, key: key),
+            return CGEventSource.keyState(.hidSystemState, key: 54)
+                && ArrowScroll.canHold(arrowDown: CGEventSource.keyState(.hidSystemState, key: key),
                                        leftDown: CGEventSource.keyState(.hidSystemState, key: 55),
                                        flags: CGEventSource.flagsState(.hidSystemState))
         }

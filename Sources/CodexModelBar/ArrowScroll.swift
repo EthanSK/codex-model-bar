@@ -4,7 +4,7 @@ import CodexNativeControls
 
 // Keep Codex targeting and the original settings local to Model Bar. — GPT-6.3 Astra
 extension ArrowScroll {
-    static let title = "Scroll the chat with left ⌘ + ↑ or ↓"
+    static let title = "Scroll with both ⌘ keys and the arrow keys"
     static let preference = "scrollChatWithLeftCommand"
     static let tiersPreference = "speedUpRepeatedArrowHolds"
     static let accelerationPreference = "accelerateHeldArrows"

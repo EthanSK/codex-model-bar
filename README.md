@@ -35,11 +35,11 @@ For local agent installs, follow the canonical [temporary-staging rule](/Users/e
 
 ## Use
 
-**Scroll the focused chat** with left ⌘ + ↑ or ↓. Tap to move a little. Hold to start smoothly. After ¾ of a second, scrolling gradually speeds up to 9×. Release either key to stop. The pointer can stay anywhere. This also works when Agent Flow’s typing box has the keyboard and the Codex composer is still focused in its pane.
+**Scroll under the pointer** with both ⌘ keys and an arrow. Point at the conversation, a side browser or a scrollable panel. There’s no need to click first. Tap for a small movement or hold to keep scrolling. This works while you type in Agent Flow too.
 
-**To speed up**, keep left ⌘ down. The first hold starts gently and gradually speeds up. Lift the arrow and press it again within 450 ms. A quick double-press scrolls at 2.5× and a triple-press at 3.5×. If you’re already scrolling faster, each quick press adds 1× to the speed you reached, up to 9×. The new speed stays steady while you hold the arrow. A pause, a direction change or releasing left ⌘ starts over. Settings → General lets you turn off **Scroll faster as you hold the arrow** and **Scroll faster on repeated presses** separately. Turn both off for one steady speed.
+**To speed up**, keep both ⌘ keys down. The first hold starts gently and gradually speeds up. Lift the arrow and press it again within 450 ms. A quick double-press scrolls at 2.5× and a triple-press at 3.5×. If you’re already scrolling faster, each quick press adds 1× to the speed you reached, up to 9×. The new speed stays steady while you hold the arrow. A pause, a direction change or releasing either ⌘ key starts over. Settings → General lets you turn off **Scroll faster as you hold the arrow** and **Scroll faster on repeated presses** separately. Turn both off for one steady speed.
 
-Plain arrows still navigate message history. While this shortcut is on, left ⌘ + ↑ or ↓ scrolls instead of moving to the start or end of a draft. Use right ⌘ for the usual Mac shortcut, or turn off **Scroll the chat with left ⌘ + ↑ or ↓** in Settings → General or the toolbar’s right-click menu.
+Plain arrows and single ⌘ shortcuts keep their usual behaviour. To scroll the focused chat with ↑ or ↓ wherever the pointer is, turn off **Scroll under the pointer** in Settings → General. Turn keyboard scrolling off altogether there or in the toolbar’s right-click menu.
 
 Clicking chat text focuses that pane's input, in the main or side chat. On the first click on message text, Model Bar lets the macOS double-click interval finish so it can recognise a selection before moving the caret. Click directly in the input to type or paste immediately. Blank space keeps its usual timing. Buttons, links and other editors keep their normal behaviour.
 

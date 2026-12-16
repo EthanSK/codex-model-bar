@@ -19,7 +19,51 @@ final class ArrowScrollTests: XCTestCase {
         }
         XCTAssertEqual(ArrowScroll.direction(126), 1)
         XCTAssertEqual(ArrowScroll.direction(125), -1)
-        for key: CGKeyCode in [1, 13, 123, 124, 36, 53] { XCTAssertNil(ArrowScroll.direction(key)) }
+        for key: CGKeyCode in [0, 1, 2, 13, 36, 53] { XCTAssertNil(ArrowScroll.direction(key)) }
+    }
+
+    func testPointerWheelMatchesBothAxesWithoutNavigationOrTyping() throws {
+        for (key, sign) in [(123, 1), (124, -1), (125, -1), (126, 1)] {
+            let code = CGKeyCode(key)
+            var keys = ArrowScrollKeys(bothCommands: true, horizontal: true)
+            let both = left.union(right)
+            for flags in [[], left, right, both.union(.maskShift), both.union(.maskAlternate), both.union(.maskControl)] {
+                XCTAssertFalse(try feed(&keys, .keyDown, at: 10, key: code, flags: flags))
+                XCTAssertFalse(try feed(&keys, .keyUp, at: 11, key: code, flags: flags))
+            }
+            for raw: CGKeyCode in [0, 1, 2, 13] {
+                XCTAssertFalse(try feed(&keys, .keyDown, at: 12, key: raw, flags: both))
+            }
+            XCTAssertTrue(try feed(&keys, .keyDown, at: 30, key: code, flags: both))
+            XCTAssertTrue(try feed(&keys, .keyUp, at: 80, key: code, flags: both))
+            XCTAssertTrue(try feed(&keys, .keyDown, at: 160, key: code, flags: both))
+            XCTAssertEqual(keys.motion.tier.multiplier, 2.5)
+            let step = try XCTUnwrap(keys.motion.step(at: 0.160 + 1.0 / 60))
+            XCTAssertEqual(step, Int32(sign * 30))
+            let point = CGPoint(x: -530, y: 325)
+            let wheel = try XCTUnwrap(ArrowScroll.pointerWheel(step, key: code, at: point))
+            XCTAssertEqual(wheel.type, .scrollWheel)
+            XCTAssertTrue(wheel.flags.isEmpty)
+            XCTAssertEqual(wheel.location, point)
+            XCTAssertEqual(wheel.getIntegerValueField(.scrollWheelEventPointDeltaAxis1), key < 125 ? 0 : Int64(step))
+            XCTAssertEqual(wheel.getIntegerValueField(.scrollWheelEventPointDeltaAxis2), key < 125 ? Int64(step) : 0)
+            XCTAssertEqual(wheel.getIntegerValueField(.scrollWheelEventScrollPhase), 0)
+            XCTAssertEqual(wheel.getIntegerValueField(.scrollWheelEventMomentumPhase), 0)
+        }
+    }
+
+    func testSingleCommandHorizontalAlwaysNavigatesAndLegacyTargetsStayVertical() throws {
+        for code: CGKeyCode in [123,124] {
+            var legacy = ArrowScrollKeys()
+            var compatible = ArrowScrollKeys(bothCommands: false, horizontal: true)
+            XCTAssertFalse(try feed(&legacy, .keyDown, at: 1, key: code, flags: left.union(right)))
+            XCTAssertFalse(try feed(&compatible, .keyDown, at: 1, key: code, flags: left))
+            XCTAssertTrue(try feed(&compatible, .keyDown, at: 2, key: code, flags: left.union(right)))
+            XCTAssertFalse(try feed(&compatible, .flagsChanged, at: 3, flags: left))
+            XCTAssertFalse(compatible.canContinue)
+        }
+        XCTAssertNil(ArrowScroll.pointerWheel(2, key: 13, at: .zero))
+        XCTAssertNil(ArrowScroll.pointerWheel(0, key: 126, at: .zero))
     }
 
     func testBothCommandShortcutLeavesSingleCommandNavigationAndTypingAlone() throws {

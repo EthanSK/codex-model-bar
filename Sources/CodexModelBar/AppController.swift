@@ -789,6 +789,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
             hasUpdater: updater != nil, hasSetupInProgress: hasClaudeSetupInProgress,
             opensAtLogin: SMAppService.mainApp.status == .enabled, focusesInputOnChatClick: paneClickFocus.isEnabled,
             hasPaneClickFocus: paneClickFocus.ownsCodexFocus, arrowScroll: arrowScroll.enabled,
+            followsPointer: arrowScroll.followsPointer,
             fasterArrowHolds: arrowScroll.tiersEnabled, accelerateArrowHolds: arrowScroll.accelerates)
     }
 
@@ -809,6 +810,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         case let .openAtLogin(enabled): try setLoginItem(enabled)
         case let .focusInputOnChatClick(enabled): paneClickFocus.setEnabled(enabled)
         case let .arrowScroll(enabled): setArrowScroll(enabled)
+        case let .followsPointer(enabled):
+            arrowScroll.followsPointer = enabled
+            refreshArrowScroll()
         case let .fasterArrowHolds(enabled):
             arrowScroll.tiersEnabled = enabled
             refreshArrowScroll()

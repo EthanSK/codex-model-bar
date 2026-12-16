@@ -17,6 +17,7 @@ struct ModelBarSettingsSnapshot: Equatable {
     var focusesInputOnChatClick = false
     var hasPaneClickFocus = false
     var arrowScroll = true
+    var followsPointer = true
     var fasterArrowHolds = true
     var accelerateArrowHolds = true
 }
@@ -26,6 +27,7 @@ enum ModelBarSettingsAction: Equatable {
     case showModel(String, Bool)
     case refreshModels, setupClaude, setupGemini
     case arrowScroll(Bool), fasterArrowHolds(Bool), accelerateArrowHolds(Bool)
+    case followsPointer(Bool)
     case showOutline(Bool), outlineColor(ComposerOutlineStyle.Color)
     case outlineThickness(ComposerOutlineStyle.Thickness), outlineGlow(Bool)
     case checkForUpdates, automaticChecks(Bool), automaticDownloads(Bool), openAtLogin(Bool), focusInputOnChatClick(Bool)
@@ -149,13 +151,16 @@ private struct ModelBarSettingsView: View {
                     .disabled(!settings.snapshot.hasPaneClickFocus) // Off while the old helper or another Model Bar copy owns Codex focus.
                 Toggle(ArrowScroll.title, isOn: binding(\.arrowScroll, action: ModelBarSettingsAction.arrowScroll))
                     .disabled(!settings.snapshot.hasPaneClickFocus)
-                    .help("Tap to scroll a little or hold to keep scrolling. Turn off to jump to the start or end of your draft instead.")
+                    .help("Tap to scroll a little or hold to keep scrolling. One ⌘ key keeps its usual shortcuts.")
+                Toggle("Scroll under the pointer", isOn: binding(\.followsPointer, action: ModelBarSettingsAction.followsPointer))
+                    .disabled(!settings.snapshot.hasPaneClickFocus || !settings.snapshot.arrowScroll)
+                    .help("Point at a chat or browser and scroll in any direction without clicking. Turn off to scroll the focused chat with ↑ or ↓.")
                 Toggle("Scroll faster as you hold the arrow", isOn: binding(\.accelerateArrowHolds, action: ModelBarSettingsAction.accelerateArrowHolds))
                     .disabled(!settings.snapshot.hasPaneClickFocus || !settings.snapshot.arrowScroll)
                     .help("After a short hold, scrolling gradually speeds up to 9×. Release the arrow to stop.")
                 Toggle("Scroll faster on repeated presses", isOn: binding(\.fasterArrowHolds, action: ModelBarSettingsAction.fasterArrowHolds))
                     .disabled(!settings.snapshot.hasPaneClickFocus || !settings.snapshot.arrowScroll)
-                    .help("Keep left ⌘ down. Briefly lift and hold the arrow again to go one step faster, up to 9×. Pause or change direction to start over.")
+                    .help("Keep both ⌘ keys down. Briefly lift and hold the arrow again to go one step faster, up to 9×. Pause or change direction to start over.")
             }
             SwiftUI.Section("Updates") {
                 Toggle("Check for updates automatically", isOn: binding(\.checksAutomatically, action: ModelBarSettingsAction.automaticChecks))

@@ -7,12 +7,18 @@ import Foundation
 public struct ArrowScrollKeys {
     public static let rightCommand = CGEventFlags(rawValue: 0x10) // NX_DEVICERCMDKEYMASK
     private let bothCommands: Bool
+    private let horizontal: Bool
 
-    public init(bothCommands: Bool = false) { self.bothCommands = bothCommands }
+    public init(bothCommands: Bool = false, horizontal: Bool = false) {
+        self.bothCommands = bothCommands
+        self.horizontal = horizontal
+    }
 
-    // Outside Codex, a single Command key keeps its ordinary navigation shortcuts. — GPT-6.3 Astra
-    private func matches(_ flags: CGEventFlags) -> Bool {
-        ArrowScroll.matches(flags) && (!bothCommands || flags.contains(Self.rightCommand))
+    // Left Command compatibility is vertical only. Never take over line navigation.
+    func needsBoth(_ key: CGKeyCode) -> Bool { bothCommands || ArrowScroll.isHorizontal(key) }
+
+    private func matches(_ flags: CGEventFlags, key: CGKeyCode? = nil) -> Bool {
+        ArrowScroll.matches(flags) && (!(key.map(needsBoth) ?? bothCommands) || flags.contains(Self.rightCommand))
     }
 
     public static let mask = [CGEventType.keyDown, .keyUp, .flagsChanged]
@@ -53,7 +59,7 @@ public struct ArrowScrollKeys {
     public mutating func handle(_ type: CGEventType, _ event: CGEvent, start: () -> Start?) -> Bool {
         switch type {
         case .flagsChanged:
-            if !matches(event.flags) {
+            if !matches(event.flags, key: motion.key ?? previous?.key) {
                 previous = nil
                 if event.flags.intersection([.maskShift, .maskControl, .maskAlternate, .maskHelp]).isEmpty {
                     motion.release()
@@ -74,7 +80,7 @@ public struct ArrowScrollKeys {
                 return true
             }
             if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 {
-                if motion.key != key || !matches(event.flags) {
+                if motion.key != key || !matches(event.flags, key: key) {
                     previous = nil
                     motion = ArrowScroll()
                 }
@@ -82,7 +88,8 @@ public struct ArrowScrollKeys {
             }
             motion = ArrowScroll()
             claimed.remove(key)
-            guard ArrowScroll.direction(key) != nil, matches(event.flags),
+            guard ArrowScroll.direction(key) != nil, horizontal || !ArrowScroll.isHorizontal(key),
+                  matches(event.flags, key: key),
                   let admitted = start() else { previous = nil; return false }
             var tier: ArrowScroll.Tier = .normal
             if admitted.continuesTarget, let previous, previous.key == key,

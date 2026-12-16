@@ -43,12 +43,29 @@ public struct ArrowScroll {
         arrowDown && leftDown && matches(flags.union(leftCommand))
     }
 
+    public static func isHorizontal(_ key: CGKeyCode) -> Bool { key == 123 || key == 124 }
+
     public static func direction(_ key: CGKeyCode) -> Int32? {
         switch key {
-        case 126: return 1
-        case 125: return -1
+        case 123, 126: return 1
+        case 124, 125: return -1
         default: return nil
         }
+    }
+
+    // Ethan wants the area under the mouse, including Codex's side browser.
+    // Let macOS hit-test an ordinary pixel wheel. No click, focus change,
+    // Command modifier, horizontal swipe or browser history phase.
+    public static func pointerWheel(_ points: Int32, key: CGKeyCode, at point: CGPoint) -> CGEvent? {
+        guard points != 0, direction(key) != nil, point.x.isFinite, point.y.isFinite,
+              let source = CGEventSource(stateID: .privateState) else { return nil }
+        let horizontal = isHorizontal(key)
+        guard let wheel = CGEvent(scrollWheelEvent2Source: source, units: .pixel,
+                                  wheelCount: horizontal ? 2 : 1, wheel1: horizontal ? 0 : points,
+                                  wheel2: horizontal ? points : 0, wheel3: 0) else { return nil }
+        wheel.flags = []
+        wheel.location = point
+        return wheel
     }
 
     public mutating func begin(key: CGKeyCode, at now: TimeInterval, tier: Tier = .normal, accelerates: Bool = true) {
