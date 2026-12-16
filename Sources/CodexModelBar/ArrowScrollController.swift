@@ -171,8 +171,13 @@ final class ArrowScrollController {
         }
 
         private func advance() {
-            guard var target, let context = liveContext(), context.window == target.window,
+            guard var target, let context = liveContext(), context.window == target.window, context.bounds == target.bounds,
                   mousePresses == presses else { cancel(); return }
+            guard hold.allows(context.visibleInput.current, for: target.input) else {
+                Self.record("phase=hold stop=outline-changed")
+                cancel()
+                return
+            }
             if !keys.motion.finishing && !stillHeld() { keys.releaseMotion() }
             guard keys.motion.key != nil else { finishMotion(); return }
             let paused = hold.pausedAt != nil
@@ -187,11 +192,12 @@ final class ArrowScrollController {
                 guard case .resume = decision, case .success(let fresh) = result else {
                     let reason: String
                     if case .failure(let miss) = result { reason = miss.rawValue }
-                    else { reason = paused ? "changed-or-expired" : "target-changed" }
+                    else { reason = "target-changed-or-released" }
                     if !paused || decision == .stop { Self.record("phase=hold \(decision)=\(reason)") }
                     if decision == .stop { cancel() }
                     return
                 }
+                if paused { Self.record("phase=hold resumed=same-pane") }
                 // The draft can resize during a hold. Recheck the new points on
                 // the same pane before sending. Found and fixed by GPT-6.3 Astra.
                 if target.points != fresh.points {
@@ -210,7 +216,7 @@ final class ArrowScrollController {
                 cancel()
                 return
             case let .verified(point):
-                if let delta = keys.motion.step(at: now) {
+                if let delta = keys.motion.step(at: now, resuming: paused) {
                     guard send(delta, at: point, to: target) else { cancel(); return }
                     if let began = firstWheelSince {
                         Self.record("first-wheel-ms=\(Int((now - began) * 1000))")

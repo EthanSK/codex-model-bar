@@ -40,8 +40,8 @@ struct ArrowScrollTarget {
     /// mismatch ends the hold immediately. Found by GPT-6.3 Astra and Claude
     /// Opus 5.5. Fixed by GPT-6.3 Astra.
     struct Hold {
-        enum Decision { case resume, pause, stop }
-        private(set) var pausedAt: TimeInterval?
+        private var continuity = ArrowScrollHold()
+        var pausedAt: TimeInterval? { continuity.pausedAt }
         private var initialOutline: AXUIElement?
 
         init(outline: AXUIElement? = nil) { initialOutline = outline }
@@ -58,19 +58,16 @@ struct ArrowScrollTarget {
         }
 
         mutating func check(_ result: Result<ArrowScrollTarget, Miss>, against target: ArrowScrollTarget,
-                            at now: TimeInterval, released: Bool) -> Decision {
-            if let pausedAt, released || now - pausedAt >= 0.25 { return .stop }
+                            at now: TimeInterval, released: Bool) -> ArrowScrollHold.Decision {
+            let proof: ArrowScrollHold.Proof
             switch result {
             case .success(let fresh):
-                guard target.matches(fresh) else { return .stop }
-                pausedAt = nil
-                return .resume
+                proof = target.matches(fresh) ? .same : .changed
             case .failure(.busy), .failure(.timeout), .failure(.keyboardOwner):
-                guard !released else { return .stop }
-                if pausedAt == nil { pausedAt = now }
-                return .pause
-            case .failure: return .stop
+                proof = .unavailable
+            case .failure: proof = .changed
             }
+            return continuity.check(proof, at: now, released: released)
         }
     }
 

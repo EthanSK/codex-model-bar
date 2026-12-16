@@ -134,7 +134,35 @@ final class ArrowScrollTests: XCTestCase {
         XCTAssertEqual(hold.check(.success(other), against: target, at: 2.1, released: false), .stop)
         XCTAssertEqual(hold.check(.success(target), against: target, at: 2.1, released: true), .stop)
         XCTAssertEqual(hold.check(.failure(.busy), against: target, at: 2.2, released: false), .pause)
-        XCTAssertEqual(hold.check(.success(target), against: target, at: 2.25, released: false), .stop)
+        XCTAssertEqual(hold.check(.success(target), against: target, at: 2.25, released: false), .resume)
+    }
+
+    func testFirstHoldSurvivesTheObservedCodexTimeoutSequence() {
+        let target = ArrowScrollTarget(input: AXUIElementCreateApplication(11), region: AXUIElementCreateApplication(12),
+                                       points: [.zero], recipient: 11, window: 90, bounds: window)
+        var hold = ArrowScrollTarget.Hold()
+        // Observed on the M4. First wheel at 24 ms, AX timeouts 748 and 1,081 ms after the start log.
+        XCTAssertEqual(hold.check(.success(target), against: target, at: 0.024, released: false), .resume)
+        XCTAssertEqual(hold.check(.failure(.timeout), against: target, at: 0.748, released: false), .pause)
+        XCTAssertEqual(hold.check(.failure(.timeout), against: target, at: 1.081, released: false), .pause)
+        XCTAssertEqual(hold.check(.success(target), against: target, at: 1.14, released: false), .resume)
+        XCTAssertNil(hold.pausedAt)
+        XCTAssertEqual(hold.check(.failure(.timeout), against: target, at: 1.5, released: false), .pause)
+        XCTAssertEqual(hold.check(.success(target), against: target, at: 2.2, released: true), .stop)
+    }
+
+    func testHoldAfterAStallResumesAtOneFramesDistanceWithoutBoostingSpeed() {
+        for key: CGKeyCode in [125,126] {
+            for tier in [ArrowScroll.Tier.normal, .normal.next, .normal.next.next] {
+                var motion = ArrowScroll()
+                motion.begin(key: key, at: 0, tier: tier)
+                for n in 1...42 { _ = motion.step(at: Double(n)/60) }
+                var uninterrupted = motion
+                let expected = uninterrupted.step(at: 43.0/60)
+                XCTAssertEqual(motion.step(at: 4, resuming: true), expected)
+                XCTAssertEqual(motion.reachedTier, uninterrupted.reachedTier)
+            }
+        }
     }
 
     func testStuckOwnerReadCannotQueueMoreReadsOrDeliverLateResults() {

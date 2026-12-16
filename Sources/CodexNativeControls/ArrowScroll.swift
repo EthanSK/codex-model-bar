@@ -88,9 +88,11 @@ public struct ArrowScroll {
             + Self.pointsPerSecond * gain
     }
 
-    public mutating func step(at now: TimeInterval) -> Int32? {
+    // A pause for a fresh target is not time spent accelerating. Resume with
+    // one normal frame, without a catch-up jump. — GPT-6.3 Astra
+    public mutating func step(at now: TimeInterval, resuming: Bool = false) -> Int32? {
         guard let key, let sign = Self.direction(key), now > last else { return nil }
-        elapsed += min(now - last, 1.0 / 30)
+        elapsed += min(now - last, resuming ? 1.0 / 60 : 1.0 / 30)
         last = now
         var next = Int32(distance.rounded())
         if finishing {
