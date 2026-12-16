@@ -1,14 +1,14 @@
 import AppKit
 
-/// A fresh tap and hold start with exactly the same motion. No wheel event on key-down,
-/// no burst to catch up after a slow frame. Found and fixed by GPT-6.3 Astra.
+/// A hold starts at full base speed. A release before the first movement
+/// still gets a small tap. Never send a catch-up burst after a slow frame.
 public struct ArrowScroll {
     public init() {}
     public static let leftCommand = CGEventFlags(rawValue: 0x8) // NX_DEVICELCMDKEYMASK
     public static let tapDistance: Int32 = 20
     // Keep the same gentle tap even when Ethan wants faster base scrolling. — GPT-6.3 Astra
     private static let tapSpeed: Double = 240
-    // “Base scroll speed” is the steady 1× hold on either axis, before speed boosts.
+    // “Base scroll speed” is the initial 1× rate on either axis.
     public static let pointsPerSecond: Double = 1_440
     /// A re-press selects a fixed speed. The first press starts at 1×. — GPT-6.3 Astra
     public struct Tier: Equatable {
@@ -28,9 +28,8 @@ public struct ArrowScroll {
     private var last: TimeInterval = 0
     private var elapsed: TimeInterval = 0
     private var accelerates = false
-    // Leave time to read a line before speeding up. A short lift keeps the
-    // speed already earned over a long hold. — GPT-6.3 Astra
-    private var acceleratingTime: Double { accelerates ? max(0, elapsed - 0.75) : 0 }
+    // Ethan wants acceleration from the doubled base speed, starting immediately.
+    private var acceleratingTime: Double { accelerates && !finishing ? elapsed : 0 }
     public var reachedTier: Tier { tier.raised(by: acceleratingTime) }
     private var delivered: Int32 = 0
 
@@ -79,31 +78,25 @@ public struct ArrowScroll {
     }
 
     public mutating func release() {
-        if delivered >= Self.tapDistance || (tier != .normal && delivered > 0) { key = nil }
+        // A key-up and the modifier release can both arrive during the same tap.
+        guard key != nil, !finishing else { return }
+        if delivered > 0 { key = nil }
         else { finishing = true }
     }
 
-    // Ethan wants acceleration on the first press only. Even a re-press
-    // during the first tap selects a steady speed immediately. A key already
-    // released before its first frame still finishes as a small tap. — GPT-6.3 Astra
     private var distance: Double {
-        if tier != .normal && !finishing { return Self.pointsPerSecond * tier.multiplier * elapsed }
-        // Integrate a short acceleration ramp so the speed is independent of refresh rate.
-        func travelTime(_ duration: TimeInterval, ramp: TimeInterval) -> Double {
-            let time = min(duration, ramp)
-            return time * time / (2 * ramp) + duration - time
+        // Only a key released before any motion gets the gentle 20-point tap.
+        if finishing {
+            let ramp = 0.06
+            let t = min(elapsed, ramp)
+            return Self.tapSpeed * (t * t / (2 * ramp) + (elapsed - t))
         }
-        let ramp = 0.06
-        let tapTime = Double(Self.tapDistance) / Self.tapSpeed + ramp / 2
-        let held = max(0, elapsed - tapTime)
-        let extraSpeed = Self.pointsPerSecond - Self.tapSpeed
-        // Add one base speed per second until the shared ceiling, then coast.
-        // Integrate over the clamped frame clock so a stall never causes a jump.
+
+        // Integrate from the selected speed, then coast at the ceiling.
+        // A re-press has zero accelerating time and stays at its selected tier.
         let accelerating = min(acceleratingTime, Tier.ceiling - tier.multiplier)
         let gain = accelerating * (acceleratingTime - accelerating / 2)
-        return Self.tapSpeed * travelTime(elapsed, ramp: ramp)
-            + extraSpeed * travelTime(held, ramp: 0.12)
-            + Self.pointsPerSecond * gain
+        return Self.pointsPerSecond * (tier.multiplier * elapsed + gain)
     }
 
     // A pause for a fresh target is not time spent accelerating. Resume with
