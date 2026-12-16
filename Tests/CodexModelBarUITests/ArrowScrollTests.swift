@@ -1,3 +1,4 @@
+import CodexNativeControls
 import AppKit
 import XCTest
 @testable import CodexModelBar
@@ -19,6 +20,26 @@ final class ArrowScrollTests: XCTestCase {
         XCTAssertEqual(ArrowScroll.direction(126), 1)
         XCTAssertEqual(ArrowScroll.direction(125), -1)
         for key: CGKeyCode in [1, 13, 123, 124, 36, 53] { XCTAssertNil(ArrowScroll.direction(key)) }
+    }
+
+    func testBothCommandShortcutLeavesSingleCommandNavigationAndTypingAlone() throws {
+        for key: CGKeyCode in [125, 126] {
+            var keys = ArrowScrollKeys(bothCommands: true)
+            let both = left.union(right)
+            for flags in [left, right, [], both.union(.maskShift), both.union(.maskControl)] {
+                XCTAssertFalse(try feed(&keys, .keyDown, at: 1, key: key, flags: flags))
+            }
+            for letter: CGKeyCode in [1, 13] {
+                XCTAssertFalse(try feed(&keys, .keyDown, at: 5, key: letter, flags: both))
+            }
+            XCTAssertTrue(try feed(&keys, .keyDown, at: 10, key: key, flags: both))
+            XCTAssertTrue(try feed(&keys, .keyUp, at: 50, key: key, flags: both))
+            XCTAssertTrue(try feed(&keys, .keyDown, at: 150, key: key, flags: both))
+            XCTAssertEqual(keys.motion.tier.multiplier, 2.5)
+            XCTAssertFalse(try feed(&keys, .flagsChanged, at: 200, flags: left))
+            XCTAssertFalse(keys.canContinue)
+            XCTAssertTrue(try feed(&keys, .keyUp, at: 205, key: key, flags: left))
+        }
     }
 
     func testHoldEndsEvenIfKeyUpWasDeliveredToADifferentApp() {

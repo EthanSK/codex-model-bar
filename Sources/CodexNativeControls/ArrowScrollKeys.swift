@@ -4,14 +4,30 @@ import Foundation
 /// One keyboard stream, even when Agent Flow has a nonactivating editor over Codex.
 /// Never copy or repost a key. Only an admitted arrow and its repeats/up are consumed.
 /// Found and fixed by GPT-6.3 Astra.
-struct ArrowScrollKeys {
-    static let mask = [CGEventType.keyDown, .keyUp, .flagsChanged]
+public struct ArrowScrollKeys {
+    public static let rightCommand = CGEventFlags(rawValue: 0x10) // NX_DEVICERCMDKEYMASK
+    private let bothCommands: Bool
+
+    public init(bothCommands: Bool = false) { self.bothCommands = bothCommands }
+
+    // Outside Codex, a single Command key keeps its ordinary navigation shortcuts. — GPT-6.3 Astra
+    private func matches(_ flags: CGEventFlags) -> Bool {
+        ArrowScroll.matches(flags) && (!bothCommands || flags.contains(Self.rightCommand))
+    }
+
+    public static let mask = [CGEventType.keyDown, .keyUp, .flagsChanged]
         .reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
 
-    struct Start {
+    public struct Start {
         let time: TimeInterval
         let continuesTarget: Bool
-        var accelerates: Bool = true
+        let accelerates: Bool
+
+        public init(time: TimeInterval, continuesTarget: Bool, accelerates: Bool = true) {
+            self.time = time
+            self.continuesTarget = continuesTarget
+            self.accelerates = accelerates
+        }
     }
 
     // Measure the gap after lifting the arrow, even after a long hold. Hardware
@@ -23,21 +39,21 @@ struct ArrowScrollKeys {
     }
     private static let maxLiftNanoseconds: CGEventTimestamp = 450_000_000
     private var previous: Press?
-    var canContinue: Bool { previous != nil }
+    public var canContinue: Bool { previous != nil }
     private var claimed = Set<CGKeyCode>()
-    var motion = ArrowScroll()
+    public var motion = ArrowScroll()
 
     // A HID release can arrive before the key-up callback. Save the reached
     // speed on either path, but only actual key-up starts the lift interval.
-    mutating func releaseMotion() {
+    public mutating func releaseMotion() {
         if let key = motion.key, previous?.key == key { previous?.tier = motion.reachedTier }
         motion.release()
     }
 
-    mutating func handle(_ type: CGEventType, _ event: CGEvent, start: () -> Start?) -> Bool {
+    public mutating func handle(_ type: CGEventType, _ event: CGEvent, start: () -> Start?) -> Bool {
         switch type {
         case .flagsChanged:
-            if !ArrowScroll.matches(event.flags) {
+            if !matches(event.flags) {
                 previous = nil
                 if event.flags.intersection([.maskShift, .maskControl, .maskAlternate, .maskHelp]).isEmpty {
                     motion.release()
@@ -46,9 +62,9 @@ struct ArrowScrollKeys {
                 }
             }
         case .keyDown, .keyUp:
-            if type == .keyDown && !ArrowScroll.matches(event.flags) { previous = nil }
+            if type == .keyDown && !matches(event.flags) { previous = nil }
             // The ordinary typing path needs no key code, text, focus check or system call.
-            guard !claimed.isEmpty || motion.key != nil || (type == .keyDown && ArrowScroll.matches(event.flags))
+            guard !claimed.isEmpty || motion.key != nil || (type == .keyDown && matches(event.flags))
             else { return false }
             let key = CGKeyCode(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
             if type == .keyUp {
@@ -58,7 +74,7 @@ struct ArrowScrollKeys {
                 return true
             }
             if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 {
-                if motion.key != key || !ArrowScroll.matches(event.flags) {
+                if motion.key != key || !matches(event.flags) {
                     previous = nil
                     motion = ArrowScroll()
                 }
@@ -66,7 +82,7 @@ struct ArrowScrollKeys {
             }
             motion = ArrowScroll()
             claimed.remove(key)
-            guard ArrowScroll.direction(key) != nil, ArrowScroll.matches(event.flags),
+            guard ArrowScroll.direction(key) != nil, matches(event.flags),
                   let admitted = start() else { previous = nil; return false }
             var tier: ArrowScroll.Tier = .normal
             if admitted.continuesTarget, let previous, previous.key == key,

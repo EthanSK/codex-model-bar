@@ -1,3 +1,4 @@
+import CodexNativeControls
 import AppKit
 import os
 
@@ -49,7 +50,7 @@ final class ArrowScrollController {
     /// queue. Only a matching shortcut initiates an Accessibility read. — GPT-6.3 Astra
     private final class Session {
         private let current: OSAllocatedUnfairLock<Context?>
-        private var tap: Tap?
+        private var tap: ArrowScrollTap?
         private let loop = OSAllocatedUnfairLock<CFRunLoop?>(initialState: nil)
         let tiersEnabled: Bool
         let accelerates: Bool
@@ -67,7 +68,7 @@ final class ArrowScrollController {
             self.accelerates = accelerates
             self.tiersEnabled = tiersEnabled
             current = OSAllocatedUnfairLock(initialState: context)
-            tap = Tap { [weak self] type, event in
+            tap = ArrowScrollTap { [weak self] type, event in
                 autoreleasepool { self?.handle(type, event) ?? false }
             }
             Log.info("arrow-scroll listeners=\(tap == nil ? 0 : 1) keyboard-only=true")
@@ -251,26 +252,6 @@ final class ArrowScrollController {
         private func cancel() {
             target = nil
             finishMotion()
-        }
-    }
-
-    private final class Tap {
-        let handle: (CGEventType, CGEvent) -> Bool
-        private(set) var port: CFMachPort!
-        private(set) var source: CFRunLoopSource!
-        var valid: Bool { CFMachPortIsValid(port) && CGEvent.tapIsEnabled(tap: port) }
-
-        init?(handle: @escaping (CGEventType, CGEvent) -> Bool) {
-            self.handle = handle
-            let ref = Unmanaged.passUnretained(self).toOpaque()
-            guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .defaultTap,
-                eventsOfInterest: ArrowScrollKeys.mask, callback: { _, type, event, info in
-                    if let info, Unmanaged<Tap>.fromOpaque(info).takeUnretainedValue().handle(type, event) { return nil }
-                    return Unmanaged.passUnretained(event)
-                }, userInfo: ref) else { return nil }
-            port = tap
-            source = CFMachPortCreateRunLoopSource(nil, tap, 0)
-            if source == nil { CFMachPortInvalidate(tap); return nil }
         }
     }
 }
