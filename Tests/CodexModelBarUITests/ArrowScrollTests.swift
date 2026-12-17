@@ -8,7 +8,7 @@ final class ArrowScrollTests: XCTestCase {
     private let right: CGEventFlags = [.maskCommand, .init(rawValue: 0x10)]
     private let window = CGRect(x: -1600, y: -400, width: 1500, height: 1000)
     private let expectedStep = 1_440.0
-    private let expectedStart = 1_320.0
+    private let expectedStart = 1_200.0
     private var quickSpeeds: [Double] { [expectedStart / expectedStep, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9] }
 
     func testLeftCommandOnlyAndKarabinerOptionalModifiers() {
@@ -108,12 +108,12 @@ final class ArrowScrollTests: XCTestCase {
                 if !keys.stillHeld(flags: both, isDown: held) { keys.releaseMotion() }
                 travel += abs(Int(keys.motion.step(at: Double(frame) / 60) ?? 0))
             }
-            XCTAssertEqual(travel, 5_520)
+            XCTAssertEqual(travel, 5_280)
             XCTAssertTrue(try feed(&keys, .keyUp, at: 2000, key: code, flags: both))
             XCTAssertNil(keys.motion.step(at: 2.01))
             XCTAssertTrue(try feed(&keys, .keyDown, at: 2100, key: code, flags: both))
             XCTAssertEqual(keys.motion.tier.multiplier, 3 + expectedStart / expectedStep, accuracy: 0.001)
-            XCTAssertEqual(abs(try XCTUnwrap(keys.motion.step(at: 2.1 + 1.0 / 60))), 94)
+            XCTAssertEqual(abs(try XCTUnwrap(keys.motion.step(at: 2.1 + 1.0 / 60))), 92)
         }
     }
 
@@ -288,8 +288,8 @@ final class ArrowScrollTests: XCTestCase {
                 motion.release()
                 XCTAssertNil(motion.step(at: 3))
                 motion.begin(key: CGKeyCode(opposite), at: 4)
-                XCTAssertEqual(motion.step(at: 10), -sign * 45)
-                XCTAssertLessThanOrEqual(abs(motion.step(at: 12) ?? 0), 47)
+                XCTAssertEqual(motion.step(at: 10), -sign * 41)
+                XCTAssertLessThanOrEqual(abs(motion.step(at: 12) ?? 0), 43)
             }
         }
     }
@@ -450,13 +450,13 @@ final class ArrowScrollTests: XCTestCase {
     // Ethan wants to feel the second press, even on a short read. — GPT-6.3 Astra
     func testShortRepeatedHoldsSkipTheTapRamp() {
         var tier = ArrowScroll.Tier.normal
-        for distance: Int32 in [643, 1_440, 2_016, 2_592] {
+        for distance: Int32 in [595, 1_440, 2_016, 2_592] {
             var motion = ArrowScroll()
             motion.begin(key: 126, at: 0, tier: tier)
             var total: Int32 = 0
             for frame in 1...24 {
                 total += motion.step(at: Double(frame) / 60) ?? 0
-                if frame == 6 { XCTAssertEqual(total, tier == .normal ? 139 : distance / 4) }
+                if frame == 6 { XCTAssertEqual(total, tier == .normal ? 127 : distance / 4) }
             }
             XCTAssertEqual(total, distance)
             tier = tier.next
@@ -472,11 +472,11 @@ final class ArrowScrollTests: XCTestCase {
                 for frame in 1...rate {
                     let t = Double(frame) / Double(rate)
                     let delta = abs(Int(motion.step(at: t) ?? 0))
-                    if frame == 1 { XCTAssertEqual(delta, [30: 45, 60: 22, 120: 11][rate]) }
+                    if frame == 1 { XCTAssertEqual(delta, [30: 41, 60: 20, 120: 10][rate]) }
                     total += delta
                     XCTAssertEqual(motion.reachedTier.multiplier, expectedStart / expectedStep + t, accuracy: 0.001)
                 }
-                XCTAssertEqual(total, 2_040)
+                XCTAssertEqual(total, 1_920)
                 motion.release()
                 XCTAssertNil(motion.step(at: 1.1))
             }
@@ -494,9 +494,9 @@ final class ArrowScrollTests: XCTestCase {
                     let step = abs(Int(motion.step(at: t) ?? 0))
                     XCTAssertLessThanOrEqual(step, Int(expectedStep) * 9 / rate)
                     distance += step
-                    if t == 0.5 { XCTAssertEqual(distance, 840) }
+                    if t == 0.5 { XCTAssertEqual(distance, 780) }
                     if t == 2 { XCTAssertEqual(motion.reachedTier.multiplier, 2 + expectedStart / expectedStep, accuracy: 0.001) }
-                    if t > 8.1 { XCTAssertEqual(step, Int(expectedStep) * 9 / rate) }
+                    if t > 8.2 { XCTAssertEqual(step, Int(expectedStep) * 9 / rate) }
                 }
                 XCTAssertEqual(motion.reachedTier.multiplier, 9)
                 XCTAssertLessThanOrEqual(abs(motion.step(at: 100) ?? 0), Int32(expectedStep * 9 / 30))
@@ -518,7 +518,7 @@ final class ArrowScrollTests: XCTestCase {
             try feed(&keys, .keyUp, at: 2010)
             try feed(&keys, .keyDown, at: 2310)
             XCTAssertEqual(keys.motion.tier.multiplier, 3 + expectedStart / expectedStep, accuracy: 0.001)
-            XCTAssertEqual(keys.motion.step(at: 2.31 + 1.0 / 60), -94)
+            XCTAssertEqual(keys.motion.step(at: 2.31 + 1.0 / 60), -92)
             try feed(&keys, .keyUp, at: 2350)
             try feed(&keys, .keyDown, at: 2900)
             XCTAssertEqual(keys.motion.tier, .normal)
@@ -562,7 +562,7 @@ final class ArrowScrollTests: XCTestCase {
             try feed(&keys, .keyUp, at: 610)
             XCTAssertNil(keys.motion.step(at: 0.62))
             try feed(&keys, .keyDown, at: 700, sameTarget: !newPane)
-            XCTAssertEqual(keys.motion.step(at: 0.7 + 1.0 / 60), newPane ? -22 : -84)
+            XCTAssertEqual(keys.motion.step(at: 0.7 + 1.0 / 60), newPane ? -20 : -84)
         }
     }
 
@@ -641,11 +641,11 @@ final class ArrowScrollTests: XCTestCase {
         try feed(&keys, .keyUp, at: 2000)
         try feed(&keys, .keyDown, at: 2100)
         for i in 1...120 {
-            XCTAssertEqual(keys.motion.step(at: 2.1 + Double(i) / 60), -94)
+            XCTAssertEqual(keys.motion.step(at: 2.1 + Double(i) / 60), -92)
         }
         try feed(&keys, .keyUp, at: 4100)
         try feed(&keys, .keyDown, at: 4200)
-        XCTAssertEqual(keys.motion.step(at: 4.2 + 1.0 / 60), -118)
+        XCTAssertEqual(keys.motion.step(at: 4.2 + 1.0 / 60), -116)
         try feed(&keys, .keyUp, at: 4250)
         try feed(&keys, .keyDown, at: 4701)
         for i in 1...120 { _ = keys.motion.step(at: 4.701 + Double(i) / 60) }

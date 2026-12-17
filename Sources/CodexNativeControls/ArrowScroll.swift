@@ -13,7 +13,7 @@ public struct ArrowScroll {
     /// A re-press selects a fixed speed. — GPT-6.3 Astra
     public struct Tier: Equatable {
         // Ethan wants a slightly slower start, still accelerating from the first frame.
-        public static let normal = Tier(multiplier: 1_320 / ArrowScroll.pointsPerSecond)
+        public static let normal = Tier(multiplier: 1_200 / ArrowScroll.pointsPerSecond)
         public let multiplier: Double
         private init(multiplier: Double) { self.multiplier = multiplier }
         public static let ceiling: Double = 9
