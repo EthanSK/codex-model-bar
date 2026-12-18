@@ -27,8 +27,13 @@ struct VoiceSetupRequest: Codable {
     // Older receivers refuse this new policy instead of silently ignoring its targets.
     var targetModel: String? = nil
     var targetReasoning: String? = nil
+    // Negotiated by H Chat only for newly created Voice chats. Never infer a
+    // model-only request from a missing or unreadable tier in the older protocol.
+    var modelAndReasoningOnly: Bool? = nil
+    var independent: Bool { modelAndReasoningOnly == true }
     var validTargets: Bool {
-        if modelPolicy != .configured { return targetModel == nil && targetReasoning == nil }
+        if modelPolicy != .configured { return !independent && targetModel == nil && targetReasoning == nil }
+        if independent && expectedSpeed != nil { return false }
         return (1...256).contains(targetModel?.utf8.count ?? 0)
             && (1...32).contains(targetReasoning?.utf8.count ?? 0) && speed == .preserve
     }
@@ -41,7 +46,7 @@ struct VoiceSetupRequest: Codable {
     var isCurrent: Bool {
         validTargets && identityRequest.isCurrent && (phase == .inspect ||
             (expectedModel?.isEmpty == false && expectedReasoning?.isEmpty == false
-                && ResponseSpeed.allCases.contains(where: { $0.rawValue.lowercased() == expectedSpeed })
+                && (independent || ResponseSpeed.allCases.contains(where: { $0.rawValue.lowercased() == expectedSpeed }))
                 && (expectedModel?.utf8.count ?? 0) <= 256 && (expectedReasoning?.utf8.count ?? 0) <= 32))
     }
 }
@@ -53,6 +58,7 @@ struct VoiceSetupReceipt: Encodable {
     let callToken: String
     let expiresAtMs: Int64
     let phase: VoiceSetupRequest.Phase
+    var modelAndReasoningOnly: Bool?
     var result: Result = .refused
     var beforeModel: String?
     var beforeReasoning: String?
@@ -69,6 +75,7 @@ struct VoiceSetupReceipt: Encodable {
     init(_ request: VoiceSetupRequest, reason: String? = nil) {
         requestId = request.requestId; callToken = request.callToken; expiresAtMs = request.expiresAtMs
         phase = request.phase; self.reason = reason
+        modelAndReasoningOnly = request.modelAndReasoningOnly
         // An expired relay response cannot establish whether the single apply reached Codex. — GPT-6.1 Sol
         nativeSpeedDefaultMayChange = request.phase == .apply &&
             ["bar-or-completion-unavailable", "completion-unconfirmed"].contains(reason ?? "")

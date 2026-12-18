@@ -437,3 +437,7 @@ The model bar reads the Codex catalogue, while its fresh-install script pins a b
 ## 2026-12-05: clean-user Claude setup needs a packaged bridge
 
 The exact signed, stapled build 65 silently skipped setup on an empty home. A signed download and a healthy bridge on the developer's Mac did not establish the first-run experience. Build the pinned bridge, locked dependencies and signed Node payloads into the app. Install an architecture-specific copy to an independent Application Support path so an app update cannot invalidate launchd’s executable or source paths. Let Claude Code handle sign-in, preserve existing services, and share the bridge’s sole route installer. A clean-home health check proves the runtime and model catalogue work without user-installed package tools. Authentication and a real model turn require separate acceptance.
+
+## New Voice chats and the speed menu
+
+A closed model button can expose the exact model and effort while the speed menu has no readable selection. The H Chat startup request can explicitly negotiate model and reasoning only. Inspect, apply and verify require the same mode and exact original selection. Leave speed unobserved and unchanged. Keep full tier and display checks for older requests, explicit speed actions and speed history. A saved effort does not prove what the first turn used.

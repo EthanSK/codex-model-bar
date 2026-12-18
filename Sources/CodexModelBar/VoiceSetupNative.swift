@@ -19,6 +19,7 @@ final class VoiceSetupNative {
     private let started: TimeInterval
     private let draft: String
     private var baseline: VoiceSetupOperation.Reading?
+    private var lastRead: VoiceSetupOperation.Reading?
     private(set) var selection: CurrentSelection?
     private(set) var identityRefusal: String?
 
@@ -94,17 +95,24 @@ final class VoiceSetupNative {
             return .refused(reason)
         }
         guard let before = refresh() else { return refuse("native-model-unreadable") }
-        let speed = CodexSpeedMenu.inspect(in: window, trigger: { self.trigger() }, ownsComposer: { self.ownsDraft() }, stillCurrent: { self.request.isCurrent })
-        let tier: ResponseSpeed
-        switch speed {
-        case .selected(let selected): tier = selected
-        case .refused(let reason): return refuse(reason)
+        // The closed model button exposes both choices. H Chat's separate
+        // per-thread speed handoff does not need the Speed menu or its side effects.
+        let tier: ResponseSpeed?
+        if request.independent {
+            tier = nil
+        } else {
+            switch CodexSpeedMenu.inspect(in: window, trigger: { self.trigger() },
+                ownsComposer: { self.ownsDraft() }, stillCurrent: { self.request.isCurrent }) {
+            case .selected(let selected): tier = selected
+            case .refused(let reason): return refuse(reason)
+            }
         }
         guard let after = refresh(), let model = after.modelID, let reasoning = after.effort else { return refuse("native-model-readback-unavailable") }
         guard before.modelID == after.modelID else { return refuse("native-model-changed") }
         guard before.effort == after.effort else { return refuse("native-reasoning-changed") }
         let value = VoiceSetupOperation.Reading(model: model, reasoning: reasoning, speed: tier)
         if baseline == nil { baseline = value }
+        lastRead = value
         return .confirmed(value)
     }
 
@@ -128,10 +136,17 @@ final class VoiceSetupNative {
     }
 
     private func selectReasoning(model: String, effort: String) -> Bool {
-        guard let selection = refresh(), selection.modelID == model,
+        guard let selection = refresh(), selection.modelID == model, selection.effort == lastRead?.reasoning,
               let target = models.first(where: { $0.id == model }) else { return false }
-        return ReasoningSwitcher.selectOwnedVoiceEffort(effort, model: target, selection: selection,
-            composer: composer, codex: codex, owns: { self.ownsDraft() && self.identityMatches() && self.ownsDraft() })
+        guard ReasoningSwitcher.selectOwnedVoiceEffort(effort, model: target, selection: selection,
+            composer: composer, codex: codex, owns: { self.ownsDraft() && self.identityMatches() && self.ownsDraft() }) else { return false }
+        // The closed AX title can trail the shortcuts. Wait only on readback.
+        // VoiceSetupOperation then checks it again before independently verifying.
+        return ModelSwitcher.poll(timeout: min(0.6, request.remaining)) {
+            guard self.fastCurrent(), let actual = self.refresh(), actual.modelID == model,
+                  actual.effort == effort else { return nil }
+            return true
+        } == true
     }
 
     private func selectSpeed(_ tier: ResponseSpeed) -> Bool {

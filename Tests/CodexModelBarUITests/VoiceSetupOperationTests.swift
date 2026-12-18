@@ -43,13 +43,51 @@ final class VoiceSetupOperationTests: XCTestCase {
 
         func run(phase: VoiceSetupRequest.Phase = .apply, policy: VoiceSetupRequest.ModelPolicy = .latestSol,
                  speed: VoiceSetupRequest.Speed = .ultrafast,
-                 model: String = "gpt-6.1-sol", effort: String = "xhigh", baselineSpeed: String = "fast", target: String? = nil, effortTarget: String? = nil) -> VoiceSetupReceipt {
+                 model: String = "gpt-6.1-sol", effort: String = "xhigh", baselineSpeed: String? = "fast", independent: Bool = false, target: String? = nil, effortTarget: String? = nil) -> VoiceSetupReceipt {
             let request = VoiceSetupRequest(requestId: UUID(), callToken: "\(UUID()):\(UUID()):108",
                 expiresAtMs: Int64((Date().timeIntervalSince1970 + 20) * 1000), chatTitle: "Exact Voice chat",
                 phase: phase, modelPolicy: policy, speed: speed,
-                expectedModel: model, expectedReasoning: effort, expectedSpeed: baselineSpeed, targetModel: target, targetReasoning: effortTarget)
+                expectedModel: model, expectedReasoning: effort, expectedSpeed: baselineSpeed, targetModel: target, targetReasoning: effortTarget, modelAndReasoningOnly: independent ? true : nil)
             return VoiceSetupOperation.run(request, models: models, controls: controls)
         }
+    }
+
+    func testNewVoiceCanConfirmEffortWithoutReadingOrSettingSpeed() {
+        let f = Fixture(), model = "gpt-6.3-astra"
+        f.models.append(.init(id: model, displayName: "Astra", supportedEfforts: ["medium", "xhigh"], speedTiers: [.fast]))
+        f.value = .init(model: model, reasoning: "xhigh", speed: nil)
+        func run(_ phase: VoiceSetupRequest.Phase, _ baseline: String) -> VoiceSetupReceipt {
+            f.run(phase: phase, policy: .configured, speed: .preserve, model: model, effort: baseline,
+                  baselineSpeed: nil, independent: true, target: model, effortTarget: "medium")
+        }
+        let before = run(.inspect, "xhigh")
+        XCTAssertEqual(before.result, .inspected)
+        XCTAssertEqual(before.modelAndReasoningOnly, true)
+        XCTAssertNil(before.beforeSpeed)
+        XCTAssertEqual(run(.apply, "medium").reason, "baseline-changed")
+        XCTAssertTrue(f.actions.isEmpty)
+        let after = run(.apply, "xhigh")
+        XCTAssertEqual(after.result, .applied)
+        XCTAssertEqual(after.afterReasoning, "medium")
+        XCTAssertNil(after.selectedSpeed)
+        XCTAssertFalse(after.nativeSpeedDefaultMayChange)
+        XCTAssertEqual(run(.verify, "medium").result, .verified)
+        XCTAssertEqual(run(.apply, "medium").result, .alreadySelected)
+        XCTAssertEqual(f.actions, ["reasoning:medium"])
+        XCTAssertEqual(f.run().result, .refused, "Legacy operations still require a speed")
+        f.current = false
+        XCTAssertEqual(run(.verify, "medium").result, .refused)
+    }
+
+    func testModelAndEffortWithoutTierRespectSelectionAndFailedReadback() {
+        let f = Fixture()
+        f.value = .init(model: "gpt-6.1-sol", reasoning: "xhigh", speed: nil)
+        f.readFailsAfterModel = true
+        let result = f.run(policy: .configured, speed: .preserve, baselineSpeed: nil, independent: true,
+                           target: "gpt-6.2-sol", effortTarget: "high")
+        XCTAssertEqual(result.result, .refused)
+        XCTAssertEqual(f.actions, ["model:gpt-6.2-sol"])
+        XCTAssertNil(result.afterReasoning)
     }
 
     func testConfiguredChoiceReportsActualSpeedWithNoSharedTierWrite() {

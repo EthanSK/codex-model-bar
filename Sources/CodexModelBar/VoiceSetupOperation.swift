@@ -6,7 +6,7 @@ enum VoiceSetupOperation {
     struct Reading: Equatable {
         let model: String
         let reasoning: String
-        let speed: ResponseSpeed
+        let speed: ResponseSpeed?
     }
     enum Inspection {
         case confirmed(Reading)
@@ -27,13 +27,18 @@ enum VoiceSetupOperation {
         func current() -> Bool { request.isCurrent && controls.isCurrent() }
         func inspect() -> Reading? {
             switch controls.inspect() {
-            case .confirmed(let reading): return reading
+            case .confirmed(let reading):
+                guard request.independent == (reading.speed == nil) else {
+                    inspectionRefusal = "speed-contract-mismatch"
+                    return nil
+                }
+                return reading
             case .refused(let reason): inspectionRefusal = reason; return nil
             }
         }
         func observe(_ reading: Reading) {
             receipt.afterModel = reading.model; receipt.afterReasoning = reading.reasoning
-            receipt.selectedSpeed = reading.speed.rawValue.lowercased()
+            receipt.selectedSpeed = reading.speed?.rawValue.lowercased()
         }
         func clearAfter() {
             receipt.afterModel = nil; receipt.afterReasoning = nil; receipt.selectedSpeed = nil
@@ -42,7 +47,7 @@ enum VoiceSetupOperation {
         func refuse(_ reason: String) -> VoiceSetupReceipt { receipt.reason = inspectionRefusal ?? reason; return receipt }
         guard current(), let before = inspect(), current() else { return refuse("call-or-composer-unavailable") }
         receipt.beforeModel = before.model; receipt.beforeReasoning = before.reasoning
-        receipt.beforeSpeed = before.speed.rawValue.lowercased(); observe(before)
+        receipt.beforeSpeed = before.speed?.rawValue.lowercased(); observe(before)
         let target: CodexModel?
         switch request.modelPolicy {
         case .preserve: target = models.first { $0.id == before.model }
@@ -57,9 +62,11 @@ enum VoiceSetupOperation {
         receipt.resolvedModel = target.id
         if request.phase == .inspect { receipt.result = .inspected; return receipt }
         guard before.model == request.expectedModel, before.reasoning == request.expectedReasoning,
-              before.speed.rawValue.lowercased() == request.expectedSpeed else { return refuse("baseline-changed") }
+              before.speed?.rawValue.lowercased() == request.expectedSpeed else { return refuse("baseline-changed") }
         let speed = request.speed.tier ?? before.speed
-        guard request.modelPolicy == .configured || speed == .standard || target.speedTiers.contains(speed) else { return refuse("tier-unavailable") }
+        if request.modelPolicy != .configured {
+            guard let speed, speed == .standard || target.speedTiers.contains(speed) else { return refuse("tier-unavailable") }
+        }
         let reasoning = request.targetReasoning ?? before.reasoning
         guard target.supportedEfforts.contains(reasoning) else { return refuse("reasoning-unavailable") }
         if request.phase == .verify {
@@ -75,6 +82,9 @@ enum VoiceSetupOperation {
         guard current(), var after = inspect(), current() else { return refuse("model-readback-unavailable") }
         observe(after)
         guard after.model == target.id else { return refuse("model-selection-unconfirmed") }
+        // If we did not select a model there is no reason the effort should
+        // have changed between baseline and apply. Respect any intervening edit.
+        if !changed && before.reasoning != after.reasoning { return refuse("baseline-changed") }
         if after.reasoning != reasoning {
             clearAfter()
             guard current(), controls.selectReasoning(target.id, reasoning) else { return refuse("reasoning-selection-unconfirmed") }
@@ -89,7 +99,7 @@ enum VoiceSetupOperation {
         let finalSpeed = request.modelPolicy == .configured ? after.speed : speed
         if after.speed != finalSpeed {
             // This is Codex's ordinary native side effect, accepted by the user; there is no temporary-default transaction. — GPT-6.1 Sol
-            guard current() else { return refuse("speed-selection-unconfirmed") }
+            guard let speed, current() else { return refuse("speed-selection-unconfirmed") }
             clearAfter()
             receipt.nativeSpeedDefaultMayChange = true
             guard controls.selectSpeed(speed) else { return refuse("speed-selection-unconfirmed") }

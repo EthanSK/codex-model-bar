@@ -305,10 +305,17 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
             guard request.isCurrent, !Keyboard.userInteracted(since: started), codex.isActive,
                   let bounds, let composer, let selection,
                   selection.modelID == receipt.afterModel, selection.effort == receipt.afterReasoning,
-                  let speed = ResponseSpeed.allCases.first(where: { $0.rawValue.lowercased() == receipt.selectedSpeed }),
                   let focusedID = self.tracker.snapshot.focusedWindowID,
                   let matching = self.tracker.snapshot.taskWindow(matching: bounds), matching.id == focusedID,
                   let bar = self.bars[focusedID], bar.panel?.isVisible == true else {
+                receipt.result = .refused; receipt.reason = "indicator-unavailable"; reply(receipt); return
+            }
+            if request.independent {
+                bar.view.setCurrentSelection(selection)
+                reply(receipt)
+                return
+            }
+            guard let speed = ResponseSpeed.allCases.first(where: { $0.rawValue.lowercased() == receipt.selectedSpeed }) else {
                 receipt.result = .refused; receipt.reason = "indicator-unavailable"; reply(receipt); return
             }
             self.watcher.confirmVoiceSpeed(speed, composer: composer, title: request.chatTitle, model: selection)

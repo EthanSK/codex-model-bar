@@ -23,6 +23,23 @@ final class VoiceSetupCommandTests: XCTestCase {
         }
     }
 
+    func testExplicitIndependentEffortRequiresTheConfiguredTargetAndBaseline() throws {
+        let baseline: [String: Any] = ["expectedModel": "gpt-6.3-astra", "expectedReasoning": "xhigh",
+            "modelPolicy": "configured", "targetModel": "gpt-6.3-astra", "targetReasoning": "medium",
+            "modelAndReasoningOnly": true]
+        func valid(_ fields: [String: Any]) throws -> Bool {
+            try JSONDecoder().decode(VoiceSetupRequest.self, from: bytes(phase: "apply", extras: fields)).isCurrent
+        }
+        XCTAssertTrue(try valid(baseline))
+        for key in baseline.keys {
+            var invalid = baseline
+            invalid.removeValue(forKey: key)
+            XCTAssertFalse(try valid(invalid), key)
+        }
+        XCTAssertFalse(try valid(baseline.merging(["expectedSpeed":"standard"]) { _, value in value }))
+        XCTAssertFalse(try valid(baseline.merging(["speed":"fast"]) { _, value in value }))
+    }
+
     func testUnknownIntentCannotDecodeAndDeadlineIsBounded() throws {
         for extra in [["phase": "execute"], ["speed": "turbo"], ["modelPolicy": "arbitrary-model"]] {
             XCTAssertThrowsError(try JSONDecoder().decode(VoiceSetupRequest.self, from: bytes(extras: extra)))
