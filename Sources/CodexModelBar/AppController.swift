@@ -78,6 +78,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Log.info("startup version=\(AppInfo.version) build=\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") ?? "dev") pid=\(ProcessInfo.processInfo.processIdentifier)")
+        Log.startSelectionTrace()
         Log.resourcesIfNeeded()
         AppSetup.start()
         updater = AppUpdater(mayInstall: { [weak self] in

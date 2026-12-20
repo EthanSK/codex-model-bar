@@ -182,9 +182,10 @@ public enum PaneClickFocus {
             && frame.maxX <= outer.maxX + 1 && frame.maxY <= outer.maxY + 1 // Exact Rect.inside contract from pane_model.py28–32; CGRect.contains lost the original one-point allowance during migration.
     }
 
-    public static let activeHighlightDelay: TimeInterval = 0.3
+    /// Give “Ask in side chat” two seconds after selection. Idle Flow still needs its pre-dictation window. — GPT-6.3 Astra
+    public static let activeHighlightDelay: TimeInterval = 2
+    public static let captureOnStartDelay: TimeInterval = 0.3
 
-    /// Existing fallback allowances when Agent Flow is running. A matching live capture can finish earlier. — GPT-6.3 Astra
     public static func highlightDelay(clickCount: Int, dragPoints: CGFloat, hasActiveFlow: Bool) -> TimeInterval {
         isHighlight(clickCount: clickCount, dragPoints: dragPoints) ? (hasActiveFlow ? activeHighlightDelay : 3) : 0
     }

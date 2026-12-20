@@ -18,6 +18,18 @@ installer = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(installer)
 
 
+class SelectionTraceTests(unittest.TestCase):
+    def test_one_deadline_per_development_install(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root)
+            marker = directory / "selection-trace.json"
+            installer.arm_selection_trace(directory, "41", 100)
+            installer.arm_selection_trace(directory, "41", 500)
+            self.assertEqual(json.loads(marker.read_text()), {"build": "41", "expires": 10900})
+            installer.arm_selection_trace(directory, "42", 700)
+            self.assertEqual(json.loads(marker.read_text()), {"build": "42", "expires": 11500})
+
+
 class InstallTransactionTests(unittest.TestCase):
     def setUp(self):
         self.scratch = tempfile.TemporaryDirectory(suffix=".noindex")

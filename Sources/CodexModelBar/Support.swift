@@ -29,8 +29,19 @@ enum AppInfo {
 enum Log {
     private static var lastResourceSample = -Double.infinity
     private static let logger = Logger(subsystem: "com.ethansk.codex-model-bar", category: "app")
-    private static let file = DiagnosticLog(url: FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Logs/Codex Model Bar/diagnostic.log"))
+    private static let directory = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Logs/Codex Model Bar")
+    private static let file = DiagnosticLog(url: directory.appendingPathComponent("diagnostic.log"))
+    private(set) static var selection: SelectionTrace?
+
+    static func startSelectionTrace() {
+        guard let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String else { return }
+        let trace = SelectionTrace(directory: directory, build: build)
+        guard let deadline = trace.deadline else { return }
+        selection = trace
+        DispatchQueue.main.asyncAfter(wallDeadline: .now() + deadline.timeIntervalSinceNow) { trace.check() }
+    }
+
     static func info(_ message: String) {
         logger.info("\(message, privacy: .public)")
         // Tests share this file with the running app; keep their attempts
@@ -40,6 +51,7 @@ enum Log {
 
     /// Uses the existing main-thread catalogue timer; sampling never scans Codex's UI.
     static func resourcesIfNeeded() {
+        selection?.check()
         let now = ProcessInfo.processInfo.systemUptime
         guard now - lastResourceSample >= 60 else { return }
         lastResourceSample = now

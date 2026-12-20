@@ -32,6 +32,18 @@ class TransactionState(TypedDict):
     verified: bool
 
 
+def arm_selection_trace(directory: Path, build: str, now: float) -> None:
+    """Opt-in development install only. Preserve the original deadline across restarts. — GPT-6.3 Astra"""
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    marker = directory / "selection-trace.json"
+    if marker.exists() and json.loads(marker.read_text())["build"] == build:
+        return
+    payload = {"build": build, "expires": now + 3 * 3600}
+    with tempfile.NamedTemporaryFile("w", dir=directory, delete=False) as stream:
+        json.dump(payload, stream)
+    os.replace(stream.name, marker)
+
+
 def install_transaction(
     candidate: Path,
     installed: Path,
@@ -389,6 +401,11 @@ def main(candidate: Path) -> None:
         actual = json.loads(run(app / executable, "--check-packaged-launch"))
         if (actual["version"], actual["build"]) != (candidate_info["version"], candidate_info["build"]):
             raise RuntimeError("Installed version differs from the candidate")
+        if os.environ.get("CODEX_MODEL_BAR_DEVELOPMENT") == "1":
+            try:
+                arm_selection_trace(Path.home() / "Library/Logs/Codex Model Bar", str(actual["build"]), time.time())
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                print(f"Optional selection diagnostics unavailable: {error}", file=sys.stderr)
         run("open", "-g", app)
         deadline = time.monotonic() + 3
         while True:
