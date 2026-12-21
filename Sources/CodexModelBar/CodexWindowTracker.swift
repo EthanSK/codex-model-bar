@@ -22,6 +22,7 @@ final class CodexWindowTracker {
         var bounds: CGRect // Top-left coordinates, the space CoreGraphics and Accessibility share: matches a watcher reading to this window and finds its AX element for a raise.
         var frame: CGRect // Cocoa coordinates, for placing its bar.
         var isMostlyCovered: Bool // Updated by the full scan, the only read of front-to-back order. Any normal window counts, so a bar never floats over Chrome covering an idle Codex window.
+        var overlappingWindowsInFront: [CGRect] = [] // Same scan and screen coordinates as bounds. Floating HUDs are excluded.
     }
 
     struct Snapshot: Equatable {
@@ -58,6 +59,22 @@ final class CodexWindowTracker {
         /// The task window an Accessibility read came from. Frontmost first: two windows only share a frame when one hides the other.
         func taskWindow(matching bounds: CGRect) -> TaskWindow? {
             taskWindows.first { CodexWindowTracker.sameFrame($0.bounds, bounds) }
+        }
+
+        /// Ethan's “blue outline” must not float over VS Code while macOS still reports Codex
+        /// frontmost. Check the same coverage as the bar, then the actual composer in either pane.
+        /// A first-arrival AX read may have no main window yet. Never borrow another window. — GPT-6.3 Astra
+        func canOutline(_ composer: CGRect) -> Bool {
+            guard codexIsFrontmost, codexPID != nil, !composer.isEmpty else { return false }
+            let target: TaskWindow?
+            if let focusedWindowID {
+                target = taskWindows.first { $0.id == focusedWindowID }
+            } else {
+                target = taskWindows.count == 1 ? taskWindows.first : nil
+            }
+            guard let target, !target.isMostlyCovered,
+                  target.bounds.contains(CGPoint(x: composer.midX, y: composer.midY)) else { return false }
+            return !target.overlappingWindowsInFront.contains { !$0.intersection(composer).isEmpty }
         }
     }
 
@@ -195,8 +212,10 @@ final class CodexWindowTracker {
             let isKnown = number == chosenWindowID // The main window always keeps its bar, as it did when it was the only one.
                 || (previousWindowIDs.contains(number) && (info[kCGWindowIsOnscreen as String] as? Bool) == true) // A drag can separate the AX and CoreGraphics frames for a moment; keep the bar instead of flickering it, as `chooseWindow` does for the main window.
             guard isKnown || standardWindowFrames.contains(where: { sameFrame($0, bounds) }) else { continue }
+            let overlapping = windowsInFront.filter { !$0.intersection(bounds).isEmpty }
             taskWindows.append(TaskWindow(id: number, bounds: bounds, frame: cocoa(bounds),
-                                          isMostlyCovered: BarPlacement.isMostlyCovered(bounds, by: windowsInFront)))
+                                          isMostlyCovered: BarPlacement.isMostlyCovered(bounds, by: overlapping),
+                                          overlappingWindowsInFront: overlapping))
         }
         return taskWindows
     }

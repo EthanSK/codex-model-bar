@@ -50,7 +50,7 @@ final class ComposerOutline: NSObject {
             stopWatching(reason: style.isShown ? "codex-not-frontmost" : "turned-off")
             return
         }
-        if let composerBounds, !isOnScreen(composerBounds) { hide(reason: "window-off-screen") }
+        if let composerBounds, !snapshot.canOutline(composerBounds) { hide(reason: "window-covered-or-unavailable") }
         if composerBounds != nil { refresh() } // A moved or resized window publishes at the tracker's 30 Hz; re-reading then keeps the outline on the composer during a drag.
         guard timer == nil else { return }
         let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in self?.refresh() } // Composer growth while typing sends no focus notification. Runs only while Codex is frontmost, like the model watcher's poll.
@@ -82,14 +82,14 @@ final class ComposerOutline: NSObject {
                             let previousInput = self.trackedInput
                             self.trackedInput = input
                             self.lastReadMiss = nil
-                            if self.isOnScreen(bounds) {
+                            if self.snapshot.canOutline(bounds) {
                                 if self.trackedKeyboardOwnerPID != owner || previousInput.map({ CFEqual($0, input) }) != true {
                                     Log.info("composer-outline target keyboard-owner=\(owner.map(String.init) ?? "unknown-native-input-focus") codex-pid=\(pid) input-hash=\(CFHash(input)) frame=\(bounds)") // Only ownership or input changes are logged; no draft text is read. An absent native property is not a fabricated Codex keyboard-owner claim.
                                 }
                                 self.trackedKeyboardOwnerPID = owner
                                 self.show(around: bounds, sameInput: previousInput.map { CFEqual($0, input) } == true)
                             } else {
-                                self.hide(reason: "window-off-screen")
+                                self.hide(reason: "window-covered-or-unavailable")
                             }
                         case let .missing(reason):
                             self.trackedInput = nil
@@ -142,7 +142,10 @@ final class ComposerOutline: NSObject {
         panel.follow(frame, animateHeight: animate)
         if !panel.isVisible { panel.orderFrontRegardless() }
         visibleInput.publish(trackedInput)
-        if wasHidden { Log.info("composer-outline shown") }
+        if wasHidden {
+            Log.info("composer-outline shown")
+            Log.selection?.record("outline=shown")
+        }
     }
 
     private func hide(reason: String) {
@@ -153,6 +156,7 @@ final class ComposerOutline: NSObject {
         composerBounds = nil
         panel.close() // Released like a hidden toolbar panel, which would otherwise stay registered on every Space.
         Log.info("composer-outline hidden reason=\(reason)")
+        Log.selection?.record("outline=hidden reason=\(reason)")
     }
 
     private func stopWatching(reason: String) {
@@ -170,11 +174,6 @@ final class ComposerOutline: NSObject {
         return previous.minX == current.minX && previous.width == current.width
             && previous.maxY == current.maxY && previous.height != current.height
             && style.supportsHeightAnimation(aroundComposer: previous) && style.supportsHeightAnimation(aroundComposer: current)
-    }
-
-    /// Codex can stay frontmost on an empty Space; the tracker lists only the Codex windows on screen now. — Claude Opus 5.5
-    private func isOnScreen(_ composer: CGRect) -> Bool {
-        snapshot.taskWindows.contains { $0.bounds.contains(CGPoint(x: composer.midX, y: composer.midY)) }
     }
 
     // MARK: - Menu actions

@@ -292,6 +292,68 @@ final class WindowTrackerTests: XCTestCase {
         XCTAssertTrue(snapshot.shouldShowToolbar, "Closing one window must not blink the other window's bar")
     }
 
+    func testOutlineDoesNotFloatOverVSCodeWhileWorkspaceStillReportsCodex() {
+        let input = CGRect(x: 1200, y: 930, width: 500, height: 110)
+        let codex = window(1, frame: mainFrame)
+        let code = window(2, frame: mainFrame.offsetBy(dx: 320, dy: 0), pid: 99)
+        let second = window(3, frame: mainFrame.offsetBy(dx: 2200, dy: 0))
+        var snapshot = CodexWindowTracker.Snapshot(codexPID: 42, windowFrame: mainFrame, codexIsFrontmost: true,
+                                                   focusedWindowID: 1)
+        for _ in 0..<2 {
+            snapshot.taskWindows = CodexWindowTracker.taskWindows(in: [code, codex, second], pid: 42,
+                standardWindowFrames: [mainFrame.offsetBy(dx: 2200, dy: 0)], chosenWindowID: 1, previousWindowIDs: [])
+            XCTAssertTrue(snapshot.taskWindows[0].isMostlyCovered)
+            XCTAssertFalse(snapshot.canOutline(input))
+            XCTAssertFalse(snapshot.canOutline(input.offsetBy(dx: 2200, dy: 0)))
+            snapshot.taskWindows = CodexWindowTracker.taskWindows(in: [codex, code], pid: 42,
+                standardWindowFrames: [], chosenWindowID: 1, previousWindowIDs: [])
+            XCTAssertTrue(snapshot.canOutline(input))
+        }
+        snapshot.codexIsFrontmost = false
+        snapshot.toolbarContextIsActive = true
+        XCTAssertFalse(snapshot.canOutline(input))
+    }
+
+    func testOutlineChecksTheActualComposerWhenOnlyPartOfTheWindowIsCovered() {
+        let input = CGRect(x: 1250, y: 930, width: 500, height: 110)
+        let codex = window(1, frame: mainFrame)
+        var cover = window(2, frame: CGRect(x: 1600, y: 900, width: 600, height: 300), pid: 99)
+        var snapshot = CodexWindowTracker.Snapshot(codexPID: 42, windowFrame: mainFrame, codexIsFrontmost: true,
+                                                   focusedWindowID: 1)
+        func scan() -> [CodexWindowTracker.TaskWindow] {
+            CodexWindowTracker.taskWindows(in: [cover, codex], pid: 42, standardWindowFrames: [],
+                                           chosenWindowID: 1, previousWindowIDs: [])
+        }
+        snapshot.taskWindows = scan()
+        XCTAssertFalse(snapshot.taskWindows[0].isMostlyCovered)
+        XCTAssertFalse(snapshot.canOutline(input))
+        XCTAssertTrue(snapshot.canOutline(input.offsetBy(dx: -700, dy: 0)))
+        cover[kCGWindowLayer as String] = NSWindow.Level.floating.rawValue
+        snapshot.taskWindows = scan()
+        XCTAssertTrue(snapshot.canOutline(input), "Agent Flow's floating panel must not erase the paste destination")
+        cover[kCGWindowLayer as String] = 0
+        cover[kCGWindowAlpha as String] = 0.0
+        snapshot.taskWindows = scan()
+        XCTAssertTrue(snapshot.canOutline(input))
+    }
+
+    func testOutlineFollowsOnlyAnUnambiguousVisibleWindowAcrossSpaceChanges() {
+        let input = CGRect(x: 250, y: 970, width: 470, height: 90)
+        var snapshot = CodexWindowTracker.Snapshot(codexPID: 42, windowFrame: mainFrame, codexIsFrontmost: true)
+        XCTAssertFalse(snapshot.canOutline(input))
+        snapshot.taskWindows = [.init(id: 1, bounds: mainFrame, frame: mainFrame, isMostlyCovered: false)]
+        XCTAssertTrue(snapshot.canOutline(input), "Allow the first focused composer before the main-window ID arrives")
+        snapshot.taskWindows.append(.init(id: 2, bounds: mainFrame, frame: mainFrame, isMostlyCovered: false))
+        XCTAssertFalse(snapshot.canOutline(input))
+        snapshot.focusedWindowID = 1
+        snapshot.taskWindows[0].isMostlyCovered = true
+        XCTAssertFalse(snapshot.canOutline(input), "An uncovered corner does not override the toolbar's coverage guard")
+        snapshot.taskWindows.removeFirst()
+        XCTAssertFalse(snapshot.canOutline(input), "A second window cannot stand in for a vanished one")
+        snapshot.focusedWindowID = 2
+        XCTAssertTrue(snapshot.canOutline(input))
+    }
+
     private func window(_ id: CGWindowID, frame: CGRect, pid: pid_t = 42) -> [String: Any] {
         [kCGWindowNumber as String: id, kCGWindowOwnerPID as String: pid,
          kCGWindowLayer as String: 0, kCGWindowAlpha as String: 1.0,
