@@ -5,6 +5,41 @@ import XCTest
 import CodexModelBarCore
 
 @MainActor final class SettingsWindowTests: XCTestCase {
+    /// Exercise actual close admission, including when AppKit delivers the key directly
+    /// to the Settings window. The two Dvorak–QWERTY ⌘ pairs are from local macOS
+    /// translation with and without Command, independent of the test Mac's layout. — GPT-6.3 Astra
+    func testSettingsCommandWReachesNativeCloseThroughBothDispatchPaths() throws {
+        final class CloseProbe: NSObject, NSWindowDelegate {
+            var attempts = 0
+            func windowShouldClose(_ sender: NSWindow) -> Bool {
+                attempts += 1
+                return false
+            }
+        }
+        let model = ModelBarSettingsModel(read: { .init() }, perform: { _ in XCTFail("Unexpected action") })
+        let controller = ModelBarSettingsWindowController(settings: model, autosaveName: nil)
+        let window = try XCTUnwrap(controller.window)
+        let probe = CloseProbe()
+        window.delegate = probe
+        defer { window.delegate = nil }
+        func key(_ flags: NSEvent.ModifierFlags, _ text: String, unmodified: String, code: UInt16 = 13) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: text,
+                charactersIgnoringModifiers: unmodified, isARepeat: false, keyCode: code))
+        }
+        XCTAssertTrue(window.performKeyEquivalent(with: try key(.command, "w", unmodified: "w")))
+        XCTAssertEqual(probe.attempts, 1)
+        window.sendEvent(try key(.command, "w", unmodified: ","))
+        XCTAssertEqual(probe.attempts, 2, "Dvorak–QWERTY ⌘W must close Settings")
+        XCTAssertTrue(window.performKeyEquivalent(with: try key([.command, .capsLock], "W", unmodified: ",")))
+        XCTAssertEqual(probe.attempts, 3)
+        XCTAssertFalse(window.performKeyEquivalent(with: try key(.command, ",", unmodified: "w", code: 43)))
+        for flags: NSEvent.ModifierFlags in [[], .shift, [.command, .shift], [.command, .control], [.command, .option]] {
+            window.sendEvent(try key(flags, "w", unmodified: "w"))
+        }
+        XCTAssertEqual(probe.attempts, 3, "Leave ⌘, and other shortcuts alone")
+    }
+
     /// Exercise the menu actually used by BarView against every row rendered by the window.
     /// Even a new submenu must resolve to a real control. Settings itself just opens this window. — GPT-6.3 Astra
     func testEveryRightClickCommandIsInSettings() throws {

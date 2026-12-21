@@ -103,8 +103,12 @@ enum ModelBarSettingsAction: Equatable {
 /// Close only this settings window for Command-W or Escape; never forward those keys to Codex. — GPT-6.1 Sol
 private final class ModelBarSettingsWindow: NSWindow {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
-           event.charactersIgnoringModifiers == "w" {
+        // Dvorak–QWERTY ⌘ swaps W and comma when Command is held. Read the
+        // shortcut character so ⌘W closes Settings and ⌘, stays available.
+        // Found and fixed by GPT-6.3 Astra.
+        if event.type == .keyDown,
+           event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
+           event.characters?.lowercased() == "w" {
             performClose(nil)
             return true
         }
