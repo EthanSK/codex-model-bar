@@ -4,6 +4,30 @@ import XCTest
 import CodexModelBarCore
 
 final class ModelCatalogServiceTests: XCTestCase {
+    func testOpusReplacementKeepsOldChatsRecognizableAndOnlyShowsTheNewButton() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let profile = try ModelDefaults.read(Data(contentsOf: root.appendingPathComponent("Resources/model-defaults.json")))
+        let old = CodexModel(id: "claude-opus-5-5", displayName: "Opus 5.5")
+        let observed = CodexModelParsing.parseModelsCache(Data(#"""
+        {"models":[
+            {"slug":"claude-fable-5-2","display_name":"Fable 5.2"},
+            {"slug":"claude-opus-5-5","display_name":"Opus 5.5","visibility":"hide"},
+            {"slug":"gpt-6.3-astra","display_name":"GPT-6.3 Astra"},
+            {"slug":"claude-opus-5-6","display_name":"Opus 5.6","visibility":"list"}
+        ]}
+        """#.utf8))
+        let all = profile.ordered(ModelCatalogService.merge(saved: [old], observed: observed))
+        for hidden in [profile.hiddenModelIDs, []] {
+            XCTAssertEqual(all.filter { !$0.hidden && !hidden.contains($0.id) }.map(\.id),
+                           ["gpt-6.3-astra", "claude-opus-5-6", "claude-fable-5-2"])
+        }
+        for minor in [5, 6] {
+            XCTAssertEqual(CurrentModelMatcher.selection(forButtonTitle: "Opus 5.\(minor) Extra High", among: all),
+                           CurrentSelection(modelID: "claude-opus-5-\(minor)", effort: "xhigh"))
+        }
+    }
+
     func testStartupAndRefreshRegroupUnlistedGenerationsAndKeepOlderChatMetadata() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

@@ -6,7 +6,7 @@ import CryptoKit
 
 struct Project: Decodable { let app: String }
 let app = try JSONDecoder().decode(Project.self, from: Data(contentsOf: URL(fileURLWithPath: "release-config.json"))).app
-let models = ["GPT-6.3 Astra", "Opus 5.5", "Gemini 4 Neon"]
+let models = ["GPT-6.3 Astra", "Opus 5.6", "Gemini 4 Neon"]
 let tagline = "Switch models in one click."
 
 let canvas = NSRect(x: 0, y: 0, width: 1200, height: 630)
