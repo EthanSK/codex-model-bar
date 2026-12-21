@@ -2,6 +2,16 @@ import XCTest
 @testable import CodexModelBarCore
 
 final class ComposerLocatorTests: XCTestCase {
+    func testCompleteWindowInputsStaySeparateFromWholePaneModelSelection() {
+        let tree = Tree()
+        var paths: [String: [String]] = [:]
+        let action = tree.locator.locate(in: "window", focused: "side", previousComposer: "main-input", onScannedInput: { input, path, paired in
+            if paired { paths[input] = path }
+        }, onUnpairedFocusedInput: { _ in XCTFail() })
+        XCTAssertEqual(action?.composer, "side-input")
+        XCTAssertEqual(paths, ["main-input": ["window", "main"], "side-input": ["window", "side"]])
+    }
+
     func testUnpairedFirstArrivalPublishesOnlyTheUniqueFocusedInputFromACompleteScan() {
         let tree = Tree()
         tree.models = []
@@ -29,7 +39,9 @@ final class ComposerLocatorTests: XCTestCase {
             return nodes[$0] ?? []
         }, parent: { parents[$0] }, isTextArea: { $0.hasSuffix("input") }, isModelButton: { _ in false },
             equals: ==, hasKeyboardFocus: { _ in true }, isWebArea: { $0.hasSuffix("-web") }, isInterrupted: { interrupted })
-        XCTAssertNil(locator.locate(in: "window", focused: nil, previousComposer: nil, onUnpairedFocusedInput: { published.append($0) }))
+        XCTAssertNil(locator.locate(in: "window", focused: nil, previousComposer: nil,
+                                    onScannedInput: { _, _, _ in XCTFail("Partial scan must not offer a preview") },
+                                    onUnpairedFocusedInput: { published.append($0) }))
         XCTAssertTrue(published.isEmpty, "A partial scan cannot establish uniqueness")
         published = []
         let embedded = ComposerLocator<String>(children: { nodes[$0] ?? [] }, parent: { parents[$0] },

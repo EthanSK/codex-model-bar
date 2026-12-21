@@ -93,6 +93,75 @@ final class PaneClickGestureTests: XCTestCase {
         }
     }
 
+    func testReturnToSplitChatThenSelectSideAndTypeInFlow() throws {
+        // The previous chat has detached. The page and then the whole side
+        // Conversation have focus, but neither input has it yet. — GPT-6.3 Astra
+        var last = "previous-chat", editor: String?
+        func outline() -> String? {
+            ComposerOutline.pasteTarget(live: ["side", "main"], focused: { $0 == editor },
+                remembered: { $0 == last }, primary: { $0 == "main" })?.input
+        }
+        XCTAssertEqual(outline(), "main")
+        var click = request(2, at: 26, pane: "side")
+        click.releasedAt = 26
+        let path = hit("side")
+        let target = try XCTUnwrap(PaneClickFocus.plan(click: path, focus: path, point: click.point, highlight: true))
+        let admitted = click.admission(hit: path, now: 26.16, doubleClickInterval: 0.5, stop: 0, active: false)
+        XCTAssertEqual(target.pane, "side")
+        XCTAssertEqual(outline(), "main", "The native pane border cannot change the expected paste destination")
+        var flow = PaneClickFocus.FlowActivity()
+        flow.receive(.typingStarted)
+        let ready = admitted.request.deadlineAfterStart(now: 26.292)
+        XCTAssertEqual(ready, 27, accuracy: 0.001)
+        XCTAssertNil(admitted.request.interruption(revision: click.revision, keys: 13, flow: flow, pressed: false, flowTyping: true))
+        editor = target.pane
+        XCTAssertEqual(outline(), "side")
+        last = target.pane
+        editor = nil
+        XCTAssertEqual(outline(), "side")
+    }
+
+    func testSideHighlightSurvivesFlowTypingAtTheRecordedCancellationTimesOnly() {
+        for elapsed in [0.431, 0.792, 0.434, 1.035] {
+            var flow = PaneClickFocus.FlowActivity()
+            var drag = request(1, at: 0, pane: "side", drag: 80)
+            drag.releasedAt = 0
+            let pending = drag.admission(hit: hit("side"), now: 0.16, doubleClickInterval: 0.5, stop: flow.stopRevision, active: false)
+            let click = pending.request
+            XCTAssertGreaterThan(pending.until, elapsed)
+            XCTAssertEqual(click.interruption(revision: 2, keys: 13, flow: flow, pressed: false, flowTyping: true), "newer-key")
+            flow.receive(.typingStarted)
+            XCTAssertNil(click.interruption(revision: 2, keys: 13, flow: flow, pressed: false, flowTyping: true))
+            XCTAssertEqual(click.interruption(revision: 2, keys: 13, flow: flow, pressed: false), "newer-key")
+            XCTAssertNotNil(click.interruption(revision: 3, keys: 13, flow: flow, pressed: false, flowTyping: true))
+            XCTAssertNotNil(click.interruption(revision: 2, keys: 13, flow: flow, pressed: true, flowTyping: true))
+            XCTAssertEqual(request(1, at: 0).interruption(revision: 2, keys: 13, flow: flow, pressed: false, flowTyping: true), "newer-key")
+            flow.receive(.typingStopped)
+            flow.receive(.typingStarted)
+            XCTAssertEqual(click.interruption(revision: 2, keys: 13, flow: flow, pressed: false, flowTyping: true),
+                           "flow-state-changed-after-admission")
+        }
+    }
+
+    func testPartialSideTextHitCanUseMatchingLiveConversationOnly() throws {
+        var text = hit("side")
+        text.nodes.removeLast()
+        var focus = hit("side")
+        focus.nodes.removeFirst()
+        focus.nodes[0].isFocused = true
+        focus.nodes[0].isEditable = false
+        let point = request(2, at: 1, pane: "side").point
+        XCTAssertEqual(PaneClickFocus.plan(click: text, focus: focus, point: point, highlight: true)?.pane, "side")
+        XCTAssertNil(PaneClickFocus.plan(click: text, focus: focus, point: point))
+        for role in ["AXLink", "AXButton", "AXTextArea", "AXTextField"] {
+            var control = text
+            control.nodes.insert(.init(role: role), at: 1)
+            XCTAssertNil(PaneClickFocus.plan(click: control, focus: focus, point: point, highlight: true))
+        }
+        focus.nodes[0].frame = window
+        XCTAssertNil(PaneClickFocus.plan(click: text, focus: focus, point: point, highlight: true))
+    }
+
     func testStartingFlowDuringASelectionKeepsActionWindowAndLateCaptureTime() {
         var click = request(2, at: 9.9)
         click.releasedAt = 10

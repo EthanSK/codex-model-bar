@@ -47,7 +47,9 @@ public struct ComposerLocator<Node> {
     }
 
     /// Display callers may reuse an unpaired focused input from this completed scan; actions still require the model/input pair. — GPT-6.1 Sol
-    public func locate(in root: Node, focused: Node?, previousComposer: Node?, onUnpairedFocusedInput: (Node) -> Void) -> Located? {
+    public func locate(in root: Node, focused: Node?, previousComposer: Node?,
+                       onScannedInput: ((Node, [Node], Bool) -> Void)? = nil,
+                       onUnpairedFocusedInput: (Node) -> Void) -> Located? {
         // Discover controls from the live window. Chromium's AXParent and
         // AXChildren are not necessarily reciprocal across flattened web groups.
         // Requiring that reciprocity rejects a valid focused side composer.
@@ -57,6 +59,14 @@ public struct ComposerLocator<Node> {
         let buttons = scan.nodes.filter(isModelButton)
         let inputs = scan.nodes.filter(isTextArea)
         let candidates = buttons.compactMap { pair($0, in: root) }
+        // Display only. Keep the actual window paths even if Chromium flattens
+        // AXParent. A partial scan cannot establish a sole input. — GPT-6.3 Astra
+        if scan.complete, let onScannedInput {
+            for index in scan.nodes.indices where inputs.contains(where: { equals($0, scan.nodes[index]) }) {
+                let input = scan.nodes[index]
+                onScannedInput(input, scan.paths[index], candidates.contains { equals($0.composer, input) })
+            }
+        }
         func scoped(_ candidate: Located) -> Located {
             var result = candidate
             guard scan.complete,

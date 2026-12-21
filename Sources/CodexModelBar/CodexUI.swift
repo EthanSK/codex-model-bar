@@ -30,6 +30,7 @@ enum CodexUI {
         var composer: AXUIElement?
         var unpairedFocusedComposer: AXUIElement?
         var scopeAncestors: [AXUIElement] = []
+        var outlineInputs: [(input: AXUIElement, path: [AXUIElement])] = []
 
         var identity: ComposerIdentity<AXUIElement>? {
             composer.map { ComposerIdentity(input: $0, scopeAncestors: scopeAncestors) }
@@ -93,7 +94,11 @@ enum CodexUI {
             diagnostic: { if trace.count < 40 { trace.append($0) } }
         )
         var unpairedFocusedComposer: AXUIElement?
-        let result = resolver.locate(in: window, focused: focused, previousComposer: previousComposer) { input in
+        var outlineInputs: [(input: AXUIElement, path: [AXUIElement])] = []
+        let result = resolver.locate(in: window, focused: focused, previousComposer: previousComposer, onScannedInput: { input, path, paired in
+            guard paired || path.last.map({ CodexComposerFocus.isKnownComposerContainer(AX.attribute($0, "AXDOMClassList") ?? []) }) == true else { return }
+            outlineInputs.append((input, path))
+        }) { input in
             guard let parent = AX.parent(input),
                   CodexComposerFocus.isKnownComposerContainer(AX.attribute(parent, "AXDOMClassList") ?? []) else { return }
             unpairedFocusedComposer = input // Reuse the existing completed window scan; this display hint never becomes an action's paired composer.
@@ -110,9 +115,9 @@ enum CodexUI {
             lastDiagnostic = lookupDiagnostic
             lastDiagnosticAt = Date()
         }
-        guard let result else { return Located(unpairedFocusedComposer: unpairedFocusedComposer) }
+        guard let result else { return Located(unpairedFocusedComposer: unpairedFocusedComposer, outlineInputs: outlineInputs) }
         return Located(modelButton: result.modelButton, composer: result.composer,
-                       scopeAncestors: result.scopeAncestors)
+                       scopeAncestors: result.scopeAncestors, outlineInputs: outlineInputs)
     }
 
     /// Extraction of existing pane lookup; keep the passive paired-composer hint.
@@ -190,7 +195,7 @@ enum CodexUI {
         return false
     }
 
-    private static func isConversationRegion(_ node: AXUIElement) -> Bool {
+    static func isConversationRegion(_ node: AXUIElement) -> Bool {
         AX.string(node, kAXSubroleAttribute) == "AXLandmarkRegion"
             && AX.string(node, kAXDescriptionAttribute) == "Conversation" // Same structural identity measured by Agent Flow's pane_focuser.py; no app-version gate.
     }

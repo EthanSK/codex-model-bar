@@ -6,6 +6,56 @@ import CodexNativeControls
 @testable import CodexModelBar
 
 final class ComposerOutlineTests: XCTestCase {
+    func testTwoWindowHistoryOnlyLearnsFromActualFocusAndDiscardsClosedWindows() {
+        var history = ComposerOutline.PasteHistory<String>()
+        history.update(pid: 1, visible: [10, 20])
+        for _ in 0..<100 {
+            history.observe("side", source: .focused, in: 10)
+            history.observe("main", source: .focused, in: 20)
+            history.update(pid: 1, visible: [])
+            history.observe("main", source: .primary, in: 10)
+            history.observe("other", source: .sole, in: 20)
+            history.observe("unknown", source: .remembered, in: 20)
+            history.update(pid: 1, visible: [20, 10])
+            XCTAssertEqual(history.input(in: 10), "side")
+            XCTAssertEqual(history.input(in: 20), "main")
+        }
+        history.update(pid: 1, visible: [10])
+        XCTAssertNil(history.input(in: 20))
+        history.update(pid: 2, visible: [10])
+        XCTAssertNil(history.input(in: 10))
+    }
+
+    func testReturningToAChatWithOnlyTheWholePaneFocusedKeepsTheRealPasteOrder() {
+        let both = ["side", "main"]
+        for (last, other) in [("side", "main"), ("main", "side")] {
+            let paste = ComposerOutline.pasteTarget(live: both, focused: { _ in false },
+                remembered: { $0 == last }, primary: { $0 == "main" })
+            XCTAssertEqual(paste?.input, last)
+            XCTAssertEqual(paste?.source, .remembered)
+            let restored = ComposerOutline.pasteTarget(live: both, focused: { $0 == other },
+                remembered: { $0 == last }, primary: { $0 == "main" })
+            XCTAssertEqual(restored?.input, other)
+            XCTAssertEqual(restored?.source, .focused)
+        }
+    }
+
+    func testDetachedInputsDoNotWinAndAmbiguousFocusDoesNotGuess() {
+        let both = ["new-side", "main"]
+        let fresh = ComposerOutline.pasteTarget(live: both, focused: { _ in false },
+            remembered: { $0 == "old-side" }, primary: { $0 == "main" })
+        XCTAssertEqual(fresh?.input, "main")
+        XCTAssertEqual(fresh?.source, .primary)
+        XCTAssertEqual(ComposerOutline.pasteTarget(live: ["side"], focused: { _ in false },
+            remembered: { _ in false }, primary: { _ in false })?.source, .sole)
+        for primary in [true, false] {
+            XCTAssertNil(ComposerOutline.pasteTarget(live: both, focused: { _ in false },
+                remembered: { _ in false }, primary: { _ in primary }))
+        }
+        XCTAssertNil(ComposerOutline.pasteTarget(live: both, focused: { _ in true },
+            remembered: { $0 == "main" }, primary: { $0 == "main" }))
+    }
+
     private func preferences() -> UserDefaults {
         let name = "composer-outline-test-\(UUID())"
         let defaults = UserDefaults(suiteName: name)!

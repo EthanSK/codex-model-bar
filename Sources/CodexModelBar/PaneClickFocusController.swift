@@ -97,10 +97,10 @@ final class PaneClickFocusController {
         }
 
         func interruption(revision current: UInt, keys count: UInt32, flow: PaneClickFocus.FlowActivity,
-                          pressed: @autoclosure () -> Bool) -> String? {
+                          pressed: @autoclosure () -> Bool, flowTyping: Bool = false) -> String? {
             if !shouldReturnFocus { return "keep-selected" }
             if current != revision { return "newer-click-or-app-event" }
-            if count != keys { return "newer-key" }
+            if count != keys && !(highlight && flow.typing && flowTyping) { return "newer-key" }
             if protectsSelection && !flow.permitsHighlight(capturedStopRevision: flowStopRevision) { return "flow-state-changed-after-admission" }
             if protectsSelection && pressed() { return "newer-mouse-press" }
             if appReturn && pressed() { return "mouse-pressed-during-app-return" }
@@ -300,17 +300,28 @@ final class PaneClickFocusController {
     }
 
     private func isCurrent(_ request: Request) -> Bool {
+        // Typing in Agent Flow during the selection countdown used to cancel the
+        // side chat. Main only schedules work. Before every write on AX.queue,
+        // check the real keyboard owner and reject keys from Codex or elsewhere.
+        // Found and fixed by GPT-6.3 Astra.
+        let scheduling = Thread.isMainThread
+        let sampled = Self.keyCount
+        let owner = !scheduling && request.highlight && sampled != request.keys ? AX.keyboardOwnerPID() : nil
         let check = {
             let reason: String?
+            let count = Self.keyCount
+            let flowTyping = self.selectionCheck?.allowsTyping(owner: owner, scheduling: scheduling,
+                                                               stableRead: sampled == count) == true
             if !self.isEnabled { reason = "turned-off" }
-            else if let interrupted = request.interruption(revision: self.revision, keys: Self.keyCount, flow: self.flow,
-                                                           pressed: self.mouseDown != nil || NSEvent.pressedMouseButtons != 0) {
+            else if let interrupted = request.interruption(revision: self.revision, keys: count, flow: self.flow,
+                                                           pressed: self.mouseDown != nil || NSEvent.pressedMouseButtons != 0,
+                                                           flowTyping: flowTyping) {
                 reason = interrupted
             } else if NSWorkspace.shared.frontmostApplication?.processIdentifier != request.pid { reason = "foreground-changed" }
             else { reason = nil }
             if let reason, request.protectsSelection, self.lastCancelledSelection != request.revision {
                 self.lastCancelledSelection = request.revision
-                Log.selection?.record("request=\(request.revision) cancel=\(reason)")
+                Log.selection?.record("request=\(request.revision) cancel=\(reason) typing=\(self.flow.typing) owner=\(owner ?? 0)")
                 Log.info("pane-focus phase=cancelled request=\(request.revision) reason=\(reason)")
             }
             return reason == nil
@@ -341,8 +352,10 @@ final class PaneClickFocusController {
             guard focus.proof.isStable, CFEqual(clicked.window, focus.window) else { // The focus sample's own final recheck replaces the separate same-focus read here.
                 self.traceSkip("initial-focus-unusable-or-window-changed", request: request); return
             }
-            guard let plan = PaneClickFocus.plan(click: clicked.proof, focus: focus.proof, point: request.point) else {
-                self.traceSkip("unproven-chat-hit click-pane=\(clicked.proof.pane ?? "unknown") focus-pane=\(focus.proof.pane ?? "unknown")", request: request); return
+            guard let plan = PaneClickFocus.plan(click: clicked.proof, focus: focus.proof, point: request.point, highlight: request.highlight) else {
+                let hitRole = clicked.proof.nodes.first?.role ?? "unknown"
+                let hasRegion = clicked.proof.nodes.contains(where: \.isConversation)
+                self.traceSkip("unproven-chat-hit click-pane=\(clicked.proof.pane ?? "unknown") focus-pane=\(focus.proof.pane ?? "unknown") role=\(hitRole) conversation=\(hasRegion)", request: request); return
             }
             // Match the old helper's admission boundary after AX sampling. A mode Off before this point is baseline state, not cancellation of an already-admitted highlight. Found and fixed by GPT-6.1 Sol.
             let baseline = DispatchQueue.main.sync {
@@ -439,6 +452,16 @@ final class PaneClickFocusController {
                 self.traceSkip("pane-input-or-focus-changed-during-lookup", request: request); return
             }
             let target = Target(input: input, conversation: conversation, frame: plan.frame, window: window, pid: request.pid, pane: plan.pane)
+            // During intervening Flow typing, only finish the selection in the
+            // still-focused Conversation. Never reset an already focused input
+            // or retarget an old click over another editor. — GPT-6.3 Astra
+            if request.highlight, Self.keyCount != request.keys {
+                guard CFEqual(initial, conversation),
+                      self.selectionLength(input) == 0 || (AX.attribute(input, kAXNumberOfCharactersAttribute) as Int?) == 0,
+                      self.isFocused(conversation, app: app) else {
+                    self.traceSkip("typing-target-changed-or-selected", request: request); return
+                }
+            }
             if CFEqual(initial, input) {
                 guard self.selectionLength(input) == 0, self.isCurrent(request), self.setFocused(conversation) else { return }
                 // Chromium ignores AXFocused=false. Renew through this exact Conversation, as the existing helper does.
@@ -736,7 +759,7 @@ final class PaneClickFocusController {
         return CFEqual(current, window)
     }
     private func isConversation(_ node: AXUIElement) -> Bool {
-        AX.string(node, kAXSubroleAttribute) == "AXLandmarkRegion" && AX.string(node, kAXDescriptionAttribute) == "Conversation"
+        CodexUI.isConversationRegion(node)
     }
     private func isComposer(_ node: AXUIElement) -> Bool {
         AX.role(node) == kAXTextAreaRole as String && AX.string(node, kAXDescriptionAttribute) == "Work with Codex"

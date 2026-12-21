@@ -1,5 +1,9 @@
 # Learnings
 
+## 1.7.3 — Whole-pane focus and normal paste
+
+In Codex 26.1215.41732, selecting a Conversation can change which model controls are shown while neither text area has focus. Ordinary text paste then prefers the last active input that is still present, followed by the primary composer. The outline can estimate that destination from the window scan. Keep it separate from verified keyboard focus and from Agent Flow's saved-input and queued routes. Intervening keys can come from Agent Flow's nonactivating typing panel. Check its live ownership at the write boundary without inspecting keystrokes. — GPT-6.3 Astra
+
 ## 1.6.8: group every catalogue snapshot
 
 Applying an exact ID list only when the saved catalogue was empty left new versions at the end on refresh and restart. Use the release profile’s first occurrence of each provider and version-independent family to rank the merged catalogue. Compare versions numerically within a family. Keep unranked classes stable within their provider. The order of observations still determines which metadata wins, and button visibility remains separate from recognition of existing chats.

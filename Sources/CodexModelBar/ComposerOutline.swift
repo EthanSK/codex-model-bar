@@ -5,7 +5,7 @@ import os
 import CodexModelBarCore
 import CodexNativeControls
 
-/// Draws a coloured outline around Codex's own focused composer, including while Agent Flow's typing panel holds the keyboard, so Ethan can see the normal paste destination in either pane.
+/// Draws a coloured outline around the expected normal paste destination, including when only the whole chat has focus. — GPT-6.3 Astra
 ///
 /// It reads focus only: it never moves focus, reads draft text or changes a macOS setting. — Claude Opus 5.5; GPT-6.1 Sol
 final class ComposerOutline: NSObject {
@@ -23,7 +23,10 @@ final class ComposerOutline: NSObject {
     let visibleInput = VisibleInput()
     private var composerBounds: CGRect? // The outlined composer box in top-left screen coordinates, as Accessibility and the tracker report them; nil while hidden.
     private var snapshot = CodexWindowTracker.Snapshot(codexPID: nil, windowFrame: nil, codexIsFrontmost: false)
-    private var trackedInput: AXUIElement? // The last outlined composer. While it stays focused, following it needs no ancestor walk.
+    private var trackedInput: AXUIElement? // Only a verified focused composer may reach keyboard actions.
+    private var history = PasteHistory<AXUIElement>()
+    private var drawnInput: AXUIElement?
+    private var drawnSource: PasteSource?
     private var trackedKeyboardOwnerPID: pid_t? // Logs a keyboard handoff once, rather than on every geometry read.
     private var timer: Timer?
     private var readInFlight = false
@@ -32,7 +35,7 @@ final class ComposerOutline: NSObject {
     private var lastReadMiss: String?
 
     private enum FocusRead {
-        case found(input: AXUIElement, composerBounds: CGRect, keyboardOwnerPID: pid_t?)
+        case found(input: AXUIElement, composerBounds: CGRect, keyboardOwnerPID: pid_t?, source: PasteSource)
         case missing(String)
     }
 
@@ -45,13 +48,21 @@ final class ComposerOutline: NSObject {
 
     /// Follows the window tracker. Hides at once when Codex stops being the frontmost app, and reads focus again when it returns. — Claude Opus 5.5
     func update(for snapshot: CodexWindowTracker.Snapshot) {
+        history.update(pid: style.isShown ? snapshot.codexPID : nil,
+                       visible: snapshot.codexIsFrontmost ? snapshot.taskWindows.map(\.id) : [])
+        let windowChanged = self.snapshot.focusedWindowID != snapshot.focusedWindowID
+        if windowChanged {
+            readRevision += 1
+            trackedInput = nil
+            hide(reason: "focused-window-changed")
+        }
         self.snapshot = snapshot
         guard style.isShown, snapshot.codexIsFrontmost, snapshot.codexPID != nil else { // Codex must stay frontmost; its actual focused input also remains outlined while Agent Flow's non-activating typing panel holds the keyboard. Ethan rejected system-wide Full Keyboard Access because its ring appeared over other apps; do not reintroduce it (2026-12-07, Codex chat 01a250e2-0e71-7581-9664-340fb0c2b7e3).
             stopWatching(reason: style.isShown ? "codex-not-frontmost" : "turned-off")
             return
         }
         if let composerBounds, !snapshot.canOutline(composerBounds) { hide(reason: "window-covered-or-unavailable") }
-        if composerBounds != nil { refresh() } // A moved or resized window publishes at the tracker's 30 Hz; re-reading then keeps the outline on the composer during a drag.
+        if composerBounds != nil || (windowChanged && timer != nil) { refresh() } // Immediately check the new window or follow the old one during a drag.
         guard timer == nil else { return }
         let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in self?.refresh() } // Composer growth while typing sends no focus notification. Runs only while Codex is frontmost, like the model watcher's poll.
         RunLoop.main.add(timer, forMode: .common)
@@ -65,10 +76,11 @@ final class ComposerOutline: NSObject {
         guard !readInFlight else { readPending = true; return }
         readInFlight = true
         let trackedInput = self.trackedInput
+        let lastFocused = history.input(in: snapshot.focusedWindowID)
         let requestRevision = readRevision
         AX.queue.async { [weak self] in
             let yielded = AX.hasQueuedAction // A queued toolbar or Agentic Mouse action runs next; the timer reads again shortly, as the model watcher's poll does.
-            let read = yielded ? FocusRead.missing("yielded-to-action") : Self.focusedComposer(pid: pid, trackedInput: trackedInput)
+            let read = yielded ? FocusRead.missing("yielded-to-action") : Self.focusedComposer(pid: pid, trackedInput: trackedInput, lastFocused: lastFocused)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.readInFlight = false
@@ -78,14 +90,18 @@ final class ComposerOutline: NSObject {
                         self.hide(reason: "codex-left-during-read")
                     } else {
                         switch read {
-                        case let .found(input, bounds, owner):
-                            let previousInput = self.trackedInput
-                            self.trackedInput = input
+                        case let .found(input, bounds, owner, source):
+                            let previousInput = self.drawnInput
+                            self.trackedInput = source == .focused ? input : nil
                             self.lastReadMiss = nil
                             if self.snapshot.canOutline(bounds) {
-                                if self.trackedKeyboardOwnerPID != owner || previousInput.map({ CFEqual($0, input) }) != true {
-                                    Log.info("composer-outline target keyboard-owner=\(owner.map(String.init) ?? "unknown-native-input-focus") codex-pid=\(pid) input-hash=\(CFHash(input)) frame=\(bounds)") // Only ownership or input changes are logged; no draft text is read. An absent native property is not a fabricated Codex keyboard-owner claim.
+                                self.history.observe(input, source: source, in: self.snapshot.focusedWindowID)
+                                if self.trackedKeyboardOwnerPID != owner || self.drawnSource != source || previousInput.map({ CFEqual($0, input) }) != true {
+                                    Log.selection?.record("outline=\(source.rawValue) input-hash=\(CFHash(input))")
+                                    Log.info("composer-outline target keyboard-owner=\(owner.map(String.init) ?? "unknown-native-input-focus") codex-pid=\(pid) input-hash=\(CFHash(input)) frame=\(bounds) source=\(source.rawValue)") // Only ownership or input changes are logged; no draft text is read. An absent native property is not a fabricated Codex keyboard-owner claim.
                                 }
+                                self.drawnInput = input
+                                self.drawnSource = source
                                 self.trackedKeyboardOwnerPID = owner
                                 self.show(around: bounds, sameInput: previousInput.map { CFEqual($0, input) } == true)
                             } else {
@@ -150,6 +166,8 @@ final class ComposerOutline: NSObject {
 
     private func hide(reason: String) {
         visibleInput.publish(nil)
+        drawnInput = nil
+        drawnSource = nil
         trackedKeyboardOwnerPID = nil
         guard let panel else { return }
         self.panel = nil
@@ -217,7 +235,7 @@ final class ComposerOutline: NSObject {
     }
 
     /// Codex's actual focused composer and its visible box, including its keyboard handoff to Agent Flow. Call on `AX.queue`. — Claude Opus 5.5; GPT-6.1 Sol
-    private static func focusedComposer(pid: pid_t, trackedInput: AXUIElement?) -> FocusRead {
+    private static func focusedComposer(pid: pid_t, trackedInput: AXUIElement?, lastFocused: AXUIElement?) -> FocusRead {
         let keyboardOwnerPID = AX.keyboardOwnerPID()
         let agentFlowPIDs = Set(NSRunningApplication.runningApplications(withBundleIdentifier: AppInfo.agentFlowBundleID).map(\.processIdentifier))
         guard hasOutlineKeyboardContext(codexPID: pid, frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
@@ -251,6 +269,16 @@ final class ComposerOutline: NSObject {
                 return CodexComposerFocus.focusedInput(in: $0, previousComposer: trackedInput) ?? CodexUI.pairedComposer(in: $0) // The paired candidate also covers group/page focus; the action resolver keeps its original API and strict behaviour.
             }
         }
+        // The blue box around a whole Conversation can select the side pane for
+        // model controls while unfocused paste still goes to main. Do not feed
+        // that pane choice back into the outline. Found and fixed by GPT-6.3 Astra.
+        if let focused, keyboardOwnerPID != nil, CodexComposerFocus.isFocusContainer(AX.role(focused)),
+           let window = AX.focusedWindow(pid: pid),
+           let destination = preview(in: window, focused: focused, lastFocused: lastFocused),
+           let stillFocused: AXUIElement = AX.attribute(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute),
+           CFEqual(stillFocused, focused), let current = AX.focusedWindow(pid: pid), CFEqual(current, window) {
+            return geometry(destination.input, owner: keyboardOwnerPID, source: destination.source)
+        }
         guard let input else { return .missing("no-input app-focus-error=\(focusError.rawValue) role=\(focused.map(AX.role) ?? "none") container-proof=\(hasContainerProof)") }
         let currentFocused: AXUIElement? = AX.attribute(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute)
         let flaggedWithoutAppElement = focused == nil && currentFocused == nil && AX.isFocused(input)
@@ -258,11 +286,82 @@ final class ComposerOutline: NSObject {
               keyboardOwnerPID != nil || AX.isFocused(input) else { // Display only: unknown system focus needs the input's positive native focus flag. Keep showing this actual Codex destination while Codex is frontmost; never infer a pane or loosen actions' `hasFocus`. A nonactivating companion with an unreadable keyboard owner can also leave this ring visible. Ethan's Codex-only/AgentFlow requirements, chat01a250e2-0e71-7581-9664-340fb0c2b7e3.
             return .missing("not-internal-focus app-focus-error=\(focusError.rawValue) role=\(focused.map(AX.role) ?? "none") input-focused=\(AX.isFocused(input))")
         }
+        return geometry(input, owner: keyboardOwnerPID, source: .focused)
+    }
+
+    private static func geometry(_ input: AXUIElement, owner: pid_t?, source: PasteSource) -> FocusRead {
         guard let inputBounds = CodexWindowTracker.axFrame(input) else { return .missing("input-frame-unavailable") }
         let parent = AX.parent(input)
         let box = parent.flatMap(CodexWindowTracker.axFrame)
         let classes: [String] = parent.flatMap { AX.attribute($0, "AXDOMClassList") } ?? []
-        return .found(input: input, composerBounds: visibleComposerBounds(inputBounds: inputBounds, parentBounds: box, parentClasses: classes), keyboardOwnerPID: keyboardOwnerPID)
+        return .found(input: input, composerBounds: visibleComposerBounds(inputBounds: inputBounds, parentBounds: box, parentClasses: classes), keyboardOwnerPID: owner, source: source)
+    }
+
+    enum PasteSource: String { case focused, remembered, primary, sole }
+
+    /// Only observed focus teaches the outline. Never remember a prediction
+    /// as an actual click or carry it across windows or relaunches. — GPT-6.3 Astra
+    struct PasteHistory<Input> {
+        private var pid: pid_t?
+        private var inputs: [CGWindowID: Input] = [:]
+
+        mutating func update(pid: pid_t?, visible: [CGWindowID]) {
+            if self.pid != pid || pid == nil { inputs.removeAll() }
+            self.pid = pid
+            if !visible.isEmpty { inputs = inputs.filter { visible.contains($0.key) } }
+        }
+
+        mutating func observe(_ input: Input, source: PasteSource, in window: CGWindowID?) {
+            guard pid != nil, source == .focused, let window else { return }
+            inputs[window] = input
+        }
+
+        func input(in window: CGWindowID?) -> Input? { window.flatMap { inputs[$0] } }
+    }
+
+    /// Normal Codex text paste uses the last active editor, then the primary
+    /// composer. A whole-pane highlight never changes this order. — GPT-6.3 Astra
+    static func pasteTarget<T>(live: [T], focused: (T) -> Bool, remembered: (T) -> Bool,
+                               primary: (T) -> Bool) -> (input: T, source: PasteSource)? {
+        for (matches, source) in [(live.filter(focused), PasteSource.focused), (live.filter(remembered), .remembered)] {
+            if matches.count > 1 { return nil }
+            if let input = matches.first { return (input, source) }
+        }
+        if live.count == 1 { return (live[0], .sole) }
+        let mains = live.filter(primary)
+        return mains.count == 1 ? (mains[0], .primary) : nil
+    }
+
+    /// Use only attached, visible inputs in the same Codex view, never a search
+    /// box, dialog, embedded browser or an input in another window. — GPT-6.3 Astra
+    private static func preview(in window: AXUIElement, focused: AXUIElement, lastFocused: AXUIElement?)
+        -> (input: AXUIElement, source: PasteSource)? {
+        guard let cached = CodexUI.Cache.windowForLocated, CFEqual(cached, window),
+              !CFEqual(focused, window), !AX.hasQueuedAction else { return nil }
+        let live = CodexUI.Cache.located.outlineInputs.filter { candidate in
+            guard let attached: AXUIElement = AX.attribute(candidate.input, kAXWindowAttribute), CFEqual(attached, window),
+                  AX.role(candidate.input) == kAXTextAreaRole as String,
+                  (AX.attribute(candidate.input, kAXEnabledAttribute) as Bool?) != false,
+                  (AX.attribute(candidate.input, "AXHidden") as Bool?) != true,
+                  let frame = CodexWindowTracker.axFrame(candidate.input), !frame.isEmpty,
+                  let parent = AX.parent(candidate.input),
+                  candidate.path.last.map({ CFEqual($0, parent) }) == true ||
+                    CodexComposerFocus.isKnownComposerContainer(AX.attribute(parent, "AXDOMClassList") ?? []) else { return false }
+            return true
+        }
+        guard live.contains(where: { $0.path.contains(where: { CFEqual($0, focused) }) }) else { return nil }
+        let chosen = pasteTarget(live: live, focused: { AX.isFocused($0.input) }, remembered: { candidate in
+            lastFocused.map { CFEqual($0, candidate.input) } == true
+        }, primary: { candidate in
+            let ancestry = candidate.path.reversed().lazy.map { node -> PaneClickFocus.Node in
+                let classes: [String] = AX.attribute(node, "AXDOMClassList") ?? []
+                return .init(role: AX.role(node), subrole: AX.string(node, kAXSubroleAttribute),
+                             identifier: AX.string(node, kAXIdentifierAttribute), domIdentifier: AX.string(node, "AXDOMIdentifier"),
+                             isConversation: CodexUI.isConversationRegion(node), isMainContent: classes.contains("@container/app-shell-main-content"))
+            }
+            return PaneClickFocus.Path.pane(in: ancestry) == "main"
+        })
+        return chosen.map { ($0.input.input, $0.source) }
     }
 
     /// Fit the painted box, while retaining the existing text-area fallback if Codex restructures it. — GPT-6.1 Sol

@@ -17,6 +17,13 @@ struct FlowSelectionCheck {
         var permitsFocus: Bool { self == .available || self == .legacy }
     }
 
+    /// Main may keep waiting for a matching reply. Only an active, verified Flow
+    /// process can own intervening keys at the AX write boundary. — GPT-6.3 Astra
+    func allowsTyping(owner: pid_t?, scheduling: Bool, stableRead: Bool) -> Bool {
+        if scheduling { return state == .waiting || state == .available }
+        return state == .available && stableRead && pid > 0 && owner == pid
+    }
+
     func request(at date: Date) -> Notification {
         Notification(name: Notification.Name(Self.requestName), object: id.uuidString,
                      userInfo: ["version": 1, "action": "recordingStatus", "sentAt": date.timeIntervalSince1970])

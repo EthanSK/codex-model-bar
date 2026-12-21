@@ -111,8 +111,13 @@ public enum PaneClickFocus {
         }
 
         public var pane: String? {
+            Self.pane(in: nodes)
+        }
+
+        /// Share the measured markers with the read-only paste outline. — GPT-6.3 Astra
+        public static func pane(in ancestry: some Sequence<Node>) -> String? {
             var sawConversation = false
-            for node in nodes {
+            for node in ancestry {
                 sawConversation = sawConversation || node.isConversation
                 guard sawConversation else { continue }
                 if node.role == "AXGroup", node.isMainContent { return "main" }
@@ -153,10 +158,18 @@ public enum PaneClickFocus {
     }
 
     /// Buttons, links, drafts and unknown windows keep their own focus. Neither last-clicked pane nor learned rectangles count as proof. — GPT-6.1 Sol
-    public static func plan(click: Path, focus: Path, point: CGPoint) -> Plan? {
+    public static func plan(click: Path, focus: Path, point: CGPoint, highlight: Bool = false) -> Plan? {
         guard click.isStable, focus.isStable, click.window != 0, click.window == focus.window,
               click.windowFrame == focus.windowFrame, let leaf = focus.nodes.first else { return nil }
-        if let pane = click.pane,
+        var pane = click.pane
+        if highlight, pane == nil, click.nodes.first?.role == "AXStaticText",
+           leaf.isFocused == true, leaf.isEditable == false, leaf.isConversation,
+           let measured = click.nodes.first(where: \.isConversation)?.frame, leaf.frame == measured {
+            // A partial text hit may lose the outer tab marker. Require the same
+            // measured Conversation on both paths. Found and fixed by GPT-6.3 Astra.
+            pane = focus.pane
+        }
+        if let pane,
            let index = click.nodes.firstIndex(where: \.isConversation), let frame = click.nodes[index].frame,
            isInside(frame, outer: focus.windowFrame), frame.contains(point),
            !(pane == focus.pane && leaf.isFocused == true && leaf.isEditable == true && leaf.frame?.contains(point) == true),

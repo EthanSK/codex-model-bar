@@ -18,6 +18,23 @@ final class FlowSelectionCheckTests: XCTestCase {
         XCTAssertEqual(note.userInfo as? [String: AnyHashable], ["version": 1, "action": "recordingStatus", "sentAt": 123.0])
     }
 
+    func testOnlyThisAvailableFlowCanOwnTheInterveningTyping() {
+        var check = FlowSelectionCheck(pid: 55)
+        XCTAssertTrue(check.allowsTyping(owner: nil, scheduling: true, stableRead: false))
+        XCTAssertFalse(check.allowsTyping(owner: 55, scheduling: false, stableRead: true))
+        check.receive(result(check))
+        XCTAssertTrue(check.allowsTyping(owner: 55, scheduling: false, stableRead: true))
+        XCTAssertFalse(check.allowsTyping(owner: 55, scheduling: false, stableRead: false))
+        XCTAssertFalse(check.allowsTyping(owner: 56, scheduling: false, stableRead: true))
+        XCTAssertFalse(check.allowsTyping(owner: nil, scheduling: false, stableRead: true))
+        for pause in [true, nil, false] as [Bool?] {
+            var blocked = FlowSelectionCheck(pid: 55)
+            blocked.receive(result(blocked, paused: pause, stopping: pause == false))
+            XCTAssertFalse(blocked.allowsTyping(owner: 55, scheduling: false, stableRead: true))
+            XCTAssertFalse(blocked.allowsTyping(owner: 55, scheduling: true, stableRead: true))
+        }
+    }
+
     func testPausedIsDistinctFromTypingAndNoPriorSnapshotIsNeeded() {
         var check = FlowSelectionCheck(pid: 55)
         check.receive(result(check, paused: true))
