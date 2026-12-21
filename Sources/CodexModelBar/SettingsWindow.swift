@@ -18,18 +18,12 @@ struct ModelBarSettingsSnapshot: Equatable {
     var hasPaneClickFocus = false
     var selectionReturn = PaneClickFocus.SelectionReturn.initial
     var canShowToolbar = false
-    var arrowScroll = true
-    var followsPointer = true
-    var fasterArrowHolds = true
-    var accelerateArrowHolds = true
 }
 
 /// Settings actions deliberately exclude model selection, speed changes, draft editing and Send. — GPT-6.1 Sol
 enum ModelBarSettingsAction: Equatable {
     case showModel(String, Bool)
     case refreshModels, setupClaude, setupGemini
-    case arrowScroll(Bool), fasterArrowHolds(Bool), accelerateArrowHolds(Bool)
-    case followsPointer(Bool)
     case selectionReturn(PaneClickFocus.SelectionReturn)
     case showToolbar, quit
     case showOutline(Bool), outlineColor(ComposerOutlineStyle.Color)
@@ -188,17 +182,13 @@ enum SettingsPage: CaseIterable, Identifiable {
 
 /// The same titles identify native controls in the right-click menu. — GPT-6.3 Astra
 enum SettingsRow: Hashable {
-    case login, scroll, pointer, acceleration, repeated, checks, downloads, update, showToolbar, quit
+    case login, checks, downloads, update, showToolbar, quit
     case model(id: String, title: String), refresh, claude, gemini
     case clickFocus, selectionReturn, outline, color, thickness, glow
 
     var title: String {
         switch self {
         case .login: "Open at login"
-        case .scroll: ArrowScroll.title
-        case .pointer: "Scroll under the pointer"
-        case .acceleration: "Scroll faster as you hold the arrow"
-        case .repeated: "Scroll faster on repeated presses"
         case .checks: "Check for updates automatically"
         case .downloads: "Download updates automatically"
         case .update: "Check for updates…"
@@ -221,7 +211,7 @@ enum SettingsRow: Hashable {
 extension ModelBarSettingsSnapshot {
     func rows(in group: SettingsPage.Group) -> [SettingsRow] {
         switch group {
-        case .general: [.login, .scroll, .pointer, .acceleration, .repeated]
+        case .general: [.login]
         case .updates: [.checks, .downloads, .update]
         case .app: [.showToolbar, .quit]
         case .models: models.filter { !$0.hidden }.map { .model(id: $0.id, title: $0.displayName) }
@@ -291,22 +281,6 @@ struct ModelBarSettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .disabled(!state.hasPaneClickFocus || !state.focusesInputOnChatClick)
-        case .scroll:
-            Toggle(item.title, isOn: binding(\.arrowScroll, action: ModelBarSettingsAction.arrowScroll))
-                .disabled(!state.hasPaneClickFocus)
-                .help("Tap to scroll a little or hold to keep scrolling. One ⌘ key keeps its usual shortcuts.")
-        case .pointer:
-            Toggle(item.title, isOn: binding(\.followsPointer, action: ModelBarSettingsAction.followsPointer))
-                .disabled(!state.hasPaneClickFocus || !state.arrowScroll)
-                .help("Point at a chat or browser and scroll in any direction without clicking. Turn off to scroll the focused chat with ↑ or ↓.")
-        case .acceleration:
-            Toggle(item.title, isOn: binding(\.accelerateArrowHolds, action: ModelBarSettingsAction.accelerateArrowHolds))
-                .disabled(!state.hasPaneClickFocus || !state.arrowScroll)
-                .help("Scrolling speeds up as soon as you hold the arrow. Release the arrow to stop.")
-        case .repeated:
-            Toggle(item.title, isOn: binding(\.fasterArrowHolds, action: ModelBarSettingsAction.fasterArrowHolds))
-                .disabled(!state.hasPaneClickFocus || !state.arrowScroll)
-                .help("Keep both ⌘ keys down. Briefly lift and hold the arrow again to go one step faster. Pause or change direction to start over.")
         case .checks:
             Toggle(item.title, isOn: binding(\.checksAutomatically, action: ModelBarSettingsAction.automaticChecks))
                 .disabled(!state.hasUpdater)

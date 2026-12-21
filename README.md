@@ -35,11 +35,7 @@ For local agent installs, follow the canonical [temporary-staging rule](/Users/e
 
 ## Use
 
-**Scroll under the pointer** with both ⌘ keys and an arrow. Point at the conversation, a side browser or a scrollable panel. There’s no need to click first. Tap for a small movement or hold to keep scrolling. This works while you type in Agent Flow too.
-
-**To speed up**, keep both ⌘ keys down. The first hold starts at 1,200 points per second and speeds up straight away. Lift the arrow and press it again within 450 ms. A quick double-press scrolls at 3,600 points per second and a triple-press at 5,040. If you’re already scrolling faster, each quick press adds 1,440 points per second, up to 12,960. The new speed stays steady while you hold the arrow. A pause, a direction change or releasing either ⌘ key starts over. Settings → General lets you turn off **Scroll faster as you hold the arrow** and **Scroll faster on repeated presses** separately. Turn both off for one steady speed.
-
-Plain arrows and single ⌘ shortcuts keep their usual behaviour. To scroll the focused chat with ↑ or ↓ wherever the pointer is, turn off **Scroll under the pointer** in Settings → General. Turn keyboard scrolling off altogether there or in the toolbar’s right-click menu.
+For keyboard scrolling, install [Agentic Mouse](https://ethansk.github.io/agentic-mouse/). It handles the shortcut and its settings in every app, including Codex and Agent Flow.
 
 Clicking chat text focuses that pane's input, in the main or side chat. On the first click on message text, Model Bar lets the macOS double-click interval finish so it can recognise a selection before moving the caret. Click directly in the input to type or paste immediately. Blank space keeps its usual timing. Buttons, links and other editors keep their normal behaviour.
 
@@ -57,7 +53,7 @@ This native feature replaces the Codex part of Agent Flow's optional Focus Inspe
 
 Click a model in the strip to change the **open Codex task**. The bar selects the model itself, so Codex keeps the task’s current speed and reasoning when the new model supports them. The reasoning slider changes its reasoning level; each tick is one level supported by the current model. Its label previews the selected level while you drag, and the bar applies that level when you release. The toolbar keeps the same size as model selection and reasoning levels change. Right-click the strip to show or hide model buttons, refresh the list, turn **Open at login** on or off, or quit. Open at login is enabled on the first installed launch; you can disable it from the same menu. Hidden buttons are your local choice and do not remove models from Codex itself.
 
-Use the small cog at the left of the bar to open **Settings**. **Focus & outline** groups click focus and selection timing with the outline’s visibility, colour, thickness and glow. **Models** controls which buttons appear. **General** includes scrolling, login, updates, **Show toolbar** and **Quit Codex Model Bar**. **Show toolbar** brings forward the bar that opened Settings, just like clicking the version in its right-click menu. The window and right-click menu use the same saved values. Reopening Settings reuses its existing window; opening or closing it does not select a model, change speed, or send a message.
+Use the small cog at the left of the bar to open **Settings**. **Focus & outline** groups click focus and selection timing with the outline’s visibility, colour, thickness and glow. **Models** controls which buttons appear. **General** includes login, updates, **Show toolbar** and **Quit Codex Model Bar**. **Show toolbar** brings forward the bar that opened Settings, just like clicking the version in its right-click menu. The window and right-click menu use the same saved values. Reopening Settings reuses its existing window; opening or closing it does not select a model, change speed, or send a message.
 
 The small outline shows where a normal text paste is expected to go. A border around the whole chat shows which pane you selected. When neither input has the cursor, Model Bar checks the last focused input in the current window, then the main or only available input. The outline can stay visible while you select text or type in Agent Flow. It does not track Agent Flow’s saved-input or queued-chat destinations.
 
@@ -139,7 +135,6 @@ This button requires [H Chat](https://github.com/EthanSK/hello-chat) build 1054 
 
 ## Limits and privacy
 
-- When keyboard scrolling is enabled and the toolbar is active, one macOS keyboard listener checks for the shortcut. It leaves mouse events alone, never records typed characters and never replays your keys. Turning scrolling off removes that listener.
 
 - The bar works with the macOS Codex desktop app. It uses the app's Accessibility tree, window list, bundled app-server and `/model` menu. Codex updates can change those interfaces and require a bar update.
 - Accessibility access allows the app to inspect Codex's window and composer. The model switcher reads the draft before a search and when an abandoned search needs cleanup; the combined Astra action also reads it after choosing. The reasoning control reads the composer's model and effort title, and the speed button reads whether that button shows its speed icon. Speed requests retain the original input’s selection and use the Codex input’s character count when placing its caret; they do not read draft text or verify speed afterward. It does not store chat text or include telemetry. It stores your hidden-button choices in macOS preferences and caches model names and supported effort levels locally in Application Support.

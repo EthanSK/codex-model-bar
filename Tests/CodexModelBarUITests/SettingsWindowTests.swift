@@ -101,6 +101,9 @@ import CodexModelBarCore
         XCTAssertTrue(rows.contains(.selectionReturn))
         XCTAssertTrue(rows.contains(.outline))
         XCTAssertTrue(rows.contains(.glow))
+        // Agentic Mouse owns scrolling. Check both surfaces so they cannot drift. — GPT-6.3 Astra
+        XCTAssertFalse(rows.contains { $0.title.localizedCaseInsensitiveContains("scroll") })
+        XCTAssertFalse(menu.items.contains { $0.title.localizedCaseInsensitiveContains("scroll") })
         var window = Set(rows.map(\.title))
         if rows.contains(.color) { window.formUnion(ComposerOutlineStyle.Color.allCases.map(\.title)) }
         if rows.contains(.thickness) { window.formUnion(ComposerOutlineStyle.Thickness.allCases.map(\.title)) }
@@ -203,46 +206,6 @@ import CodexModelBarCore
         XCTAssertEqual(model.snapshot.hiddenModelIDs, ["sol"])
         XCTAssertEqual(model.snapshot.outline.color, .purple)
         XCTAssertTrue(actions.isEmpty)
-    }
-
-    func testRepeatedPressChoiceSurvivesDisablingTheMainShortcutAndReopening() throws {
-        let suite = UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let owner = ArrowScrollController(defaults: defaults)
-        let model = ModelBarSettingsModel(read: {
-            .init(arrowScroll: owner.enabled, followsPointer: owner.followsPointer,
-                  fasterArrowHolds: owner.tiersEnabled, accelerateArrowHolds: owner.accelerates)
-        }, perform: { action in
-            switch action {
-            case let .fasterArrowHolds(value): owner.tiersEnabled = value
-            case let .accelerateArrowHolds(value): owner.accelerates = value
-            case let .arrowScroll(value): owner.enabled = value
-            case let .followsPointer(value): owner.followsPointer = value
-            default: XCTFail("Unexpected action")
-            }
-        })
-        XCTAssertTrue(model.snapshot.fasterArrowHolds)
-        XCTAssertTrue(model.snapshot.accelerateArrowHolds)
-        XCTAssertTrue(model.snapshot.followsPointer)
-        model.send(.followsPointer(false))
-        XCTAssertFalse(ArrowScrollController(defaults: defaults).followsPointer)
-        model.send(.accelerateArrowHolds(false))
-        XCTAssertTrue(model.snapshot.fasterArrowHolds)
-        XCTAssertFalse(ArrowScrollController(defaults: defaults).accelerates)
-        model.send(.accelerateArrowHolds(true))
-        model.send(.fasterArrowHolds(false))
-        XCTAssertTrue(model.snapshot.accelerateArrowHolds)
-        XCTAssertTrue(model.snapshot.arrowScroll)
-        model.send(.arrowScroll(false))
-        model.send(.arrowScroll(true))
-        XCTAssertFalse(model.snapshot.followsPointer)
-        model.send(.followsPointer(true))
-        XCTAssertTrue(ArrowScrollController(defaults: defaults).followsPointer)
-        XCTAssertFalse(model.snapshot.fasterArrowHolds)
-        XCTAssertFalse(ArrowScrollController(defaults: defaults).tiersEnabled)
-        model.send(.fasterArrowHolds(true))
-        XCTAssertTrue(ArrowScrollController(defaults: defaults).tiersEnabled)
     }
 
     func testAnEditReadsBackTheOwnersActualValueAndReportsFailure() {

@@ -44,7 +44,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     private let speedSwitcher = SpeedSwitcher()
     private let composerOutline = ComposerOutline()
     private let paneClickFocus = PaneClickFocusController()
-    private let arrowScroll = ArrowScrollController()
     private lazy var voiceSpeedCommand = VoiceSpeedCommand { [weak self] request, reply in
         guard let self else { reply(VoiceSpeedReceipt(request, reason: "bar-unavailable")); return }
         self.selectVoiceSpeed(request, reply: reply)
@@ -152,7 +151,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     private func layout(for snapshot: CodexWindowTracker.Snapshot) {
         watcher.update(pid: snapshot.codexIsFrontmost ? snapshot.codexPID : nil, models: allModels)
         composerOutline.update(for: snapshot)
-        refreshArrowScroll()
 
         let shownWindows = snapshot.shouldShowToolbar ? snapshot.taskWindows.filter { !$0.isMostlyCovered } : [] // A covered window's bar hides; it would otherwise float over the window hiding it (Ethan's multi-window default, Claude session 1b5d58ef).
         var shownWindowIDs = Set<CGWindowID>()
@@ -541,14 +539,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
 
     private var lastTrusted: Bool?
 
-    private func refreshArrowScroll() {
-        arrowScroll.update(tracker.snapshot, available: lastTrusted == true && paneClickFocus.ownsCodexFocus,
-                           visibleInput: composerOutline.visibleInput)
-    }
-
     private func updateTrustStatus(prompt: Bool) {
         let trusted = AX.isTrusted
-        defer { refreshArrowScroll() }
         if !trusted && prompt { AX.requestTrust() }
         guard trusted != lastTrusted else { return }
         lastTrusted = trusted
@@ -629,10 +621,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         }
         selection.submenu = choices
         menu.addItem(selection)
-        let scrolling = NSMenuItem(title: SettingsRow.scroll.title, action: #selector(toggleArrowScroll), keyEquivalent: "")
-        scrolling.target = self
-        scrolling.state = arrowScroll.enabled ? .on : .off
-        menu.addItem(scrolling)
 
         menu.addItem(.separator())
         let check = NSMenuItem(title: SettingsRow.update.title, action: #selector(checkForUpdates), keyEquivalent: "")
@@ -775,7 +763,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         case #selector(toggleUpdateChecks): return updater != nil
         case #selector(toggleUpdateDownloads): return updater?.automaticChecks == true
         case #selector(chooseSelectionReturn(_:)): return paneClickFocus.ownsCodexFocus && paneClickFocus.isEnabled
-        case #selector(togglePaneClickFocus), #selector(toggleArrowScroll): return paneClickFocus.ownsCodexFocus
+        case #selector(togglePaneClickFocus): return paneClickFocus.ownsCodexFocus
         default: return true
         }
     }
@@ -787,14 +775,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     @objc private func toggleUpdateDownloads() {
         guard let updater else { return }
         updater.automaticDownloads.toggle()
-        refreshSettings()
-    }
-
-    @objc private func toggleArrowScroll() { setArrowScroll(!arrowScroll.enabled) }
-
-    private func setArrowScroll(_ enabled: Bool) {
-        arrowScroll.enabled = enabled
-        refreshArrowScroll()
         refreshSettings()
     }
 
@@ -861,9 +841,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
             hasUpdater: updater != nil, hasSetupInProgress: hasClaudeSetupInProgress,
             opensAtLogin: SMAppService.mainApp.status == .enabled, focusesInputOnChatClick: paneClickFocus.isEnabled,
             hasPaneClickFocus: paneClickFocus.ownsCodexFocus, selectionReturn: paneClickFocus.selectionReturn,
-            canShowToolbar: settingsToolbar != nil, arrowScroll: arrowScroll.enabled,
-            followsPointer: arrowScroll.followsPointer,
-            fasterArrowHolds: arrowScroll.tiersEnabled, accelerateArrowHolds: arrowScroll.accelerates)
+            canShowToolbar: settingsToolbar != nil)
     }
 
     /// Both entry points change their existing owner, then read back the confirmed value. — GPT-6.1 Sol
@@ -885,16 +863,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         case .quit: quit()
         case let .selectionReturn(choice): paneClickFocus.setSelectionReturn(choice)
         case let .focusInputOnChatClick(enabled): paneClickFocus.setEnabled(enabled)
-        case let .arrowScroll(enabled): setArrowScroll(enabled)
-        case let .followsPointer(enabled):
-            arrowScroll.followsPointer = enabled
-            refreshArrowScroll()
-        case let .fasterArrowHolds(enabled):
-            arrowScroll.tiersEnabled = enabled
-            refreshArrowScroll()
-        case let .accelerateArrowHolds(enabled):
-            arrowScroll.accelerates = enabled
-            refreshArrowScroll()
         }
     }
 
