@@ -37,21 +37,41 @@ update_packaged_model_defaults() {
     const before=fs.readFileSync(file,"utf8");
     let user; try { user=JSON.parse(before); } catch { process.exit(0); }
     if (!user || typeof user!=="object" || Array.isArray(user)) process.exit(0);
-    if (Object.hasOwn(user,"models")) process.exit(0);
-    const hasProvider=Object.hasOwn(user,"antigravityModels");
-    if (hasProvider && JSON.stringify(user.antigravityModels)!==JSON.stringify(user.modelBarDefaultAntigravityModels)) process.exit(0);
-    const models=defaults.filter(model=>model.antigravityModel);
-    if (!models.length) process.exit(0);
-    const current=hasProvider ? user.antigravityModels
-      : JSON.parse(fs.readFileSync(process.argv[3],"utf8")).filter(model=>model.antigravityModel);
-    if (JSON.stringify(current)===JSON.stringify(models)) process.exit(0);
+    // The signed package supplies the defaults. Only refresh a generated models
+    // list while it still matches our receipt. A manual edit takes ownership.
+    const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+    const digest=models=>crypto.createHash("sha256").update(JSON.stringify(models)).digest("hex");
+    const managed=Object.hasOwn(user,"models");
+    if (managed && (!Array.isArray(user.models) || digest(user.models)!==user.modelBarModelsSHA256)) process.exit(0);
+    const installed=JSON.parse(fs.readFileSync(process.argv[3],"utf8"));
+    const current=managed ? user.models : installed.filter(m=>m.claudeModel);
+    const claude=defaults.filter(m=>m.claudeModel);
+    const gemini=defaults.filter(m=>m.antigravityModel);
+    const provider=user.antigravityModels;
+    const custom=provider!==undefined && !same(provider,user.modelBarDefaultAntigravityModels);
+    const next={...user};
+    if (claude.length && !same(current,claude)) {
+      // Never downgrade a newer catalogue or discard an existing chat route.
+      if (current.some(old=>!claude.some(m=>m.slug===old.slug && m.claudeModel===old.claudeModel && (!old.hidden || m.hidden)))) process.exit(0);
+      if (custom && (!Array.isArray(provider) || provider.some(p=>claude.some(m=>m.slug===p.slug)))) process.exit(0);
+      next.models=claude;
+      next.modelBarModelsSHA256=digest(claude);
+    }
+    // Older bridges append antigravityModels to an explicit models array.
+    // Supply Gemini exactly once, retaining any provider override (including []).
+    const existing=provider ?? (next.models ? [] : installed.filter(m=>m.antigravityModel));
+    if (!custom && gemini.length && !same(existing,gemini)) {
+      next.antigravityModels=gemini;
+      next.modelBarDefaultAntigravityModels=gemini;
+    }
+    if (same(user,next)) process.exit(0);
     const temporary=file+".model-bar-"+crypto.randomUUID();
     try {
-      fs.writeFileSync(temporary,JSON.stringify({...user,antigravityModels:models,modelBarDefaultAntigravityModels:models},null,2)+"\n",
+      fs.writeFileSync(temporary,JSON.stringify(next,null,2)+"\n",
         {flag:"wx",mode:fs.statSync(file).mode&0o777});
       if (fs.readFileSync(file,"utf8")!==before) throw new Error("Bridge settings changed during setup");
       fs.renameSync(temporary,file);
-      console.error("Added default Gemini model data to the existing packaged bridge; service unchanged.");
+      console.error("Updated the packaged model list without restarting the bridge.");
       process.exitCode=16;
     } finally { if (fs.existsSync(temporary)) fs.unlinkSync(temporary); }
   ' "$HOME/.codex-claude-bridge/config.json" "$routes" "$runtime/bridge/src/models.json"

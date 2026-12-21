@@ -101,12 +101,13 @@ class ClaudeSetupTests(unittest.TestCase):
         self.tool('claude', f"""[ "$*" = 'auth status --json' ] || exit 1
 echo '{{"loggedIn":true,"authMethod":"{method}","email":"private@example.test"}}'""")
 
-    def add_payload(self, installer='exit 0'):
+    def add_payload(self, installer='exit 0', claude=()):
         payload = self.root / 'fixture'
         (payload / 'node/bin').mkdir(parents=True)
         (payload / 'bridge/scripts').mkdir(parents=True)
         (payload / 'bridge/src').mkdir(parents=True)
         (payload / 'bridge/src/models.json').write_text(json.dumps([
+            *claude,
             {'slug': 'gemini-4-neon', 'displayName': 'Gemini 4 Neon', 'antigravityModel': 'gemini-4-neon'}]))
         (payload / 'revision').write_text(IDENTITY + '\n')
         node = payload / 'node/bin/node'
@@ -125,15 +126,15 @@ echo '{{"loggedIn":true,"authMethod":"{method}","email":"private@example.test"}}
         self.assertNotIn('private@example.test', result.stdout + result.stderr)
         return result
 
-    def owned_package(self, config):
-        self.add_payload()
+    def owned_package(self, config, *, installed=(), claude=()):
+        self.add_payload(claude=claude)
         runtime = self.base / 'Claude Bridge' / IDENTITY
         (runtime / 'node/bin').mkdir(parents=True)
         (runtime / 'bridge/src').mkdir(parents=True)
         actual_node = subprocess.check_output(['node', '-p', 'process.execPath'], text=True).strip()
         (runtime / 'node/bin/node').symlink_to(actual_node)
         (runtime / 'bridge/src/antigravityAdapter.js').write_text('fixture, never executed')
-        (runtime / 'bridge/src/models.json').write_text('[]')
+        (runtime / 'bridge/src/models.json').write_text(json.dumps(installed))
         (self.base / 'claude-setup-complete').write_text(IDENTITY)
         plist = self.home / 'Library/LaunchAgents/com.codex-claude-bridge.plist'
         plist.parent.mkdir(parents=True)
@@ -142,6 +143,58 @@ echo '{{"loggedIn":true,"authMethod":"{method}","email":"private@example.test"}}
         config_path.parent.mkdir(parents=True)
         config_path.write_text(json.dumps(config))
         return plist, config_path
+
+    old = {'slug': 'claude-opus-5-5', 'displayName': 'Opus 5.5', 'claudeModel': 'claude-opus-5-5'}
+    new = {'slug': 'claude-opus-5-6', 'displayName': 'Opus 5.6', 'claudeModel': 'claude-opus-5-6'}
+    routes = [new, dict(old, hidden=True)]
+
+    def test_older_package_upgrades_claude_once_without_replacing_runtime_or_losing_gemini(self):
+        gemini = {'slug': 'gemini-4-neon', 'displayName': 'Gemini 4 Neon', 'antigravityModel': 'gemini-4-neon'}
+        plist, config = self.owned_package({'port': 18787}, installed=[self.old, gemini], claude=self.routes)
+        runtime = self.base / 'Claude Bridge' / IDENTITY / 'bridge/src/models.json'
+        original = plist.read_bytes(), runtime.read_bytes()
+        result = self.run_setup('--automatic')
+        self.assertEqual(result.returncode, 16, result.stderr)
+        updated = json.loads(config.read_bytes())
+        self.assertEqual(updated['models'], self.routes)
+        self.assertEqual(updated['antigravityModels'], [gemini])
+        self.assertEqual(updated['port'], 18787)
+        before = config.read_bytes()
+        self.assertEqual(self.run_setup('--automatic').returncode, 10)
+        self.assertEqual(config.read_bytes(), before)
+        self.assertEqual((plist.read_bytes(), runtime.read_bytes()), original)
+        updated['models'][0]['displayName'] = 'My model'
+        config.write_text(json.dumps(updated))
+        before = config.read_bytes()
+        self.assertEqual(self.run_setup('--automatic').returncode, 10)
+        self.assertEqual(config.read_bytes(), before)
+
+    def test_claude_upgrade_preserves_explicit_gemini_opt_out(self):
+        _, config = self.owned_package({'antigravityModels': []}, installed=[self.old], claude=self.routes)
+        self.assertEqual(self.run_setup('--automatic').returncode, 16)
+        updated = json.loads(config.read_bytes())
+        self.assertEqual(updated['antigravityModels'], [])
+        self.assertEqual(updated['models'], self.routes)
+        self.assertNotIn('modelBarDefaultAntigravityModels', updated)
+
+    def test_explicit_models_prevent_opus_replacement(self):
+        _, config = self.owned_package({'models': [self.old]}, installed=[self.old], claude=self.routes)
+        before = config.read_bytes()
+        self.assertEqual(self.run_setup('--automatic').returncode, 10)
+        self.assertEqual(config.read_bytes(), before)
+
+    def test_older_app_cannot_roll_back_a_newer_catalogue(self):
+        _, config = self.owned_package({}, installed=self.routes, claude=[self.old])
+        before = config.read_bytes()
+        self.assertEqual(self.run_setup('--automatic').returncode, 10)
+        self.assertEqual(config.read_bytes(), before)
+
+    def test_custom_provider_slug_conflict_preserves_config(self):
+        custom = {'slug': self.new['slug'], 'displayName': 'Work', 'antigravityModel': 'custom'}
+        _, config = self.owned_package({'antigravityModels': [custom]}, installed=[self.old], claude=self.routes)
+        before = config.read_bytes()
+        self.assertEqual(self.run_setup('--automatic').returncode, 10)
+        self.assertEqual(config.read_bytes(), before)
 
     def test_owned_older_package_gets_model_data_without_replacing_its_service(self):
         original = {'port': 18787, 'claudePath': 'claude', 'unrelated': 'keep'}

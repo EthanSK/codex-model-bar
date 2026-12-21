@@ -75,7 +75,7 @@ On launch, setup adds missing **Increase reasoning effort** (`Command+Control+Up
 
 Model Bar sets up the bundled bridge on first launch, including Claude and Gemini 4 Neon. GPT works while their CLIs are missing. Quit and reopen Codex once after this initial setup to load the added models.
 
-Install Claude Code and run `claude auth login` when you want to use Claude. **Opus 5.5** and **Fable 5.2** then use that login automatically through the running bridge. Right-click Model Bar and choose **Set up Claude** for install and sign-in help.
+Install Claude Code and run `claude auth login` when you want to use Claude. **Opus 5.6** and **Fable 5.2** then use that login automatically through the running bridge. Existing Opus 5.5 chats keep their original model. Right-click Model Bar and choose **Set up Claude** for install and sign-in help.
 
 The Mac download includes [Claude in Codex](https://github.com/EthanSK/claude-in-codex) and its own Node runtime. Setup needs no separate Node, npm or Git installation. Claude Code runs as published by Anthropic and handles account sign-in. The bridge is a local background service. It forwards GPT requests to OpenAI with your existing ChatGPT login, sends Claude requests to Claude Code and sends Gemini requests to Antigravity CLI. The installer keeps an existing service and supports the built-in OpenAI provider and custom providers using the standard ChatGPT endpoint. For setup errors, use **Open Setup Log** in the prompt. Removing a completed bridge setup is respected on later launches. Either setup menu can restore it through **Add**.
 

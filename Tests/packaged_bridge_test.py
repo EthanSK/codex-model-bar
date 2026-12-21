@@ -17,6 +17,7 @@ def check_packaged_bridge(app: Path) -> None:
     profile = json.loads((resources / 'model-defaults.json').read_text())
     assert set(profile) == {'schemaVersion', 'hiddenModelIDs', 'modelOrder'}
     assert profile['schemaVersion'] == 1
+    assert [m for m in profile['modelOrder'] if m.startswith('claude-opus-') and m not in profile['hiddenModelIDs']] == ['claude-opus-5-6']
     archives = sorted(resources.glob('claude-bridge-*.zip'))
     assert archives
     for archive_path in archives:
@@ -27,6 +28,11 @@ def check_packaged_bridge(app: Path) -> None:
                         'bridge/src/server.js', 'bridge/node_modules/ws/LICENSE',
                         'bridge/scripts/install.sh', 'bridge/scripts/uninstall.sh'}
             assert required <= set(archive.namelist())
+            routes = json.loads(archive.read('bridge/src/models.json'))
+            opus = {m['slug']: m for m in routes if m['slug'].startswith('claude-opus-')}
+            assert [slug for slug, model in opus.items() if not model.get('hidden')] == ['claude-opus-5-6']
+            assert opus['claude-opus-5-6']['claudeModel'] == 'claude-opus-5-6'
+            assert opus['claude-opus-5-5']['claudeModel'] == 'claude-opus-5-5'
             assert archive.read('revision').decode().strip().endswith(f'-{architecture}')
     with tempfile.TemporaryDirectory(prefix='packaged-bridge-') as temporary:
         root = Path(temporary)
@@ -60,7 +66,7 @@ def check_packaged_bridge(app: Path) -> None:
                 else:
                     raise RuntimeError('Bundled bridge did not become healthy')
                 assert status['ok']
-                assert {'claude-opus-5-5', 'claude-fable-5-2', 'gemini-4-neon'} <= set(status['models'])
+                assert {'claude-opus-5-6', 'claude-opus-5-5', 'claude-fable-5-2', 'gemini-4-neon'} <= set(status['models'])
                 assert not (home / '.codex').exists()
                 print('Bundled Node and bridge healthy in an empty home with no package tools on PATH')
             finally:
