@@ -63,9 +63,17 @@ enum ModelBarSettingsAction: Equatable {
     }
 }
 
+extension CodexWindowTracker.Snapshot {
+    func matchesSettingsOrigin(pid: pid_t, windowID: CGWindowID) -> Bool {
+        shouldShowToolbar && codexPID == pid && focusedWindowID == windowID
+            && taskWindows.contains { $0.id == windowID && !$0.isMostlyCovered }
+    }
+}
+
 /// A normal, reusable key window is separate from the non-activating model bar. Opening it never borrows a Codex composer. — GPT-6.1 Sol
 @MainActor final class ModelBarSettingsWindowController: NSWindowController, NSWindowDelegate {
     let settings: ModelBarSettingsModel
+    var returnOnClose: (() -> Void)?
 
     init(settings: ModelBarSettingsModel, autosaveName: String? = "ModelBarSettingsWindow") {
         self.settings = settings
@@ -95,6 +103,21 @@ enum ModelBarSettingsAction: Equatable {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         Log.info("settings-window opened window=\(window.windowNumber)")
+    }
+
+    func windowDidMiniaturize(_ notification: Notification) { returnOnClose = nil }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let window, notification.object as? NSWindow === window else { return }
+        finishClose(stillOwnsFocus: NSApp.isActive && NSApp.modalWindow == nil
+            && (NSApp.keyWindow == nil || NSApp.keyWindow === window)
+            && NSWorkspace.shared.frontmostApplication == NSRunningApplication.current)
+    }
+
+    func finishClose(stillOwnsFocus: Bool) {
+        let action = returnOnClose
+        returnOnClose = nil
+        if stillOwnsFocus { action?() }
     }
 
     func windowDidBecomeKey(_ notification: Notification) { settings.refresh() }

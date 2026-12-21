@@ -77,6 +77,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         return allModels.filter { !$0.hidden && !hidden.contains($0.id) }
     }
 
+    func applicationDidResignActive(_ notification: Notification) {
+        MainActor.assumeIsolated { settingsWindow?.returnOnClose = nil }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         Log.info("startup version=\(AppInfo.version) build=\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") ?? "dev") pid=\(ProcessInfo.processInfo.processIdentifier)")
         Log.startSelectionTrace()
@@ -824,6 +828,22 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
                 settingsWindow = ModelBarSettingsWindowController(settings: settings)
                 settingsDefaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification,
                     object: nil, queue: .main) { [weak self] _ in self?.refreshSettings() }
+            }
+            // The accessory can keep the keyboard after its last window closes.
+            // Hand back activation once, only for the same visible window. Never
+            // raise a window, pick a composer or move a caret. Found and fixed by GPT-6.3 Astra.
+            if let windowID {
+                settingsWindow?.returnOnClose = nil
+                if let app = NSWorkspace.shared.frontmostApplication,
+                   tracker.snapshot.matchesSettingsOrigin(pid: app.processIdentifier, windowID: windowID) {
+                    settingsWindow?.returnOnClose = { [weak self] in
+                        guard let self, !app.isTerminated,
+                              self.tracker.snapshot.matchesSettingsOrigin(pid: app.processIdentifier, windowID: windowID),
+                              CodexWindowTracker.windowExists(windowID) else { return }
+                        let accepted = app.activate(options: [])
+                        Log.info("settings-window return-requested=\(accepted)")
+                    }
+                }
             }
             settingsWindow?.open()
         }

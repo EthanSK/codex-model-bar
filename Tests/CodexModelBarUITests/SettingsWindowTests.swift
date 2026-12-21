@@ -5,6 +5,46 @@ import XCTest
 import CodexModelBarCore
 
 @MainActor final class SettingsWindowTests: XCTestCase {
+    func testSettingsReturnsFocusOnlyToSameVisibleOrigin() {
+        let frame = CGRect(x: 0, y: 0, width: 880, height: 720)
+        var state = CodexWindowTracker.Snapshot(codexPID: 42, windowFrame: frame, codexIsFrontmost: true,
+            taskWindows: [.init(id: 12, bounds: frame, frame: frame, isMostlyCovered: false)], focusedWindowID: 12)
+        func matches() -> Bool { state.matchesSettingsOrigin(pid: 42, windowID: 12) }
+        XCTAssertTrue(matches())
+        state.codexIsFrontmost = false
+        XCTAssertFalse(matches())
+        state.toolbarContextIsActive = true
+        XCTAssertTrue(matches())
+        state.codexPID = 43
+        XCTAssertFalse(matches())
+        state.codexPID = 42
+        state.focusedWindowID = 13
+        XCTAssertFalse(matches())
+        state.focusedWindowID = 12
+        state.taskWindows[0].isMostlyCovered = true
+        XCTAssertFalse(matches())
+        state.taskWindows.removeAll()
+        XCTAssertFalse(matches())
+    }
+
+    func testSettingsCloseReturnIsOneShotAndStopsOnOtherActivity() throws {
+        let model = ModelBarSettingsModel(read: { .init() }, perform: { _ in XCTFail("Unexpected action") })
+        let controller = ModelBarSettingsWindowController(settings: model, autosaveName: nil)
+        let window = try XCTUnwrap(controller.window)
+        var count = 0
+        controller.returnOnClose = { count += 1 }
+        controller.finishClose(stillOwnsFocus: true)
+        controller.finishClose(stillOwnsFocus: true)
+        XCTAssertEqual(count, 1)
+        controller.returnOnClose = { count += 1 }
+        controller.finishClose(stillOwnsFocus: false)
+        controller.finishClose(stillOwnsFocus: true)
+        controller.returnOnClose = { count += 1 }
+        controller.windowDidMiniaturize(Notification(name: NSWindow.didMiniaturizeNotification, object: window))
+        controller.finishClose(stillOwnsFocus: true)
+        XCTAssertEqual(count, 1)
+    }
+
     /// Exercise actual close admission, including when AppKit delivers the key directly
     /// to the Settings window. The two Dvorak–QWERTY ⌘ pairs are from local macOS
     /// translation with and without Command, independent of the test Mac's layout. — GPT-6.3 Astra
