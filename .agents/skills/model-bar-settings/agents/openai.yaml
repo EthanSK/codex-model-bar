@@ -1,0 +1,4 @@
+interface:
+  display_name: "Model Bar Settings"
+  short_description: "Keep the right-click menu and Settings in sync"
+  default_prompt: "Use $model-bar-settings to check every toolbar menu action against the Settings window."

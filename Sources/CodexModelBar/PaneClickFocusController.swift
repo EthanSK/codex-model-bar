@@ -59,9 +59,11 @@ final class PaneClickFocusController {
         var flowStopRevision: UInt? // The old helper admits Flow state after its initial AX samples, not at mouse-up. Found and fixed by GPT-6.1 Sol.
         let pressedAt: TimeInterval
         var releasedAt: TimeInterval?
+        var selection: PaneClickFocus.SelectionReturn = .initial
         var firstTextClick = false
         var appReturn = false // The old helper's app-return current() also vetoed a pending or held mouse press at every restore boundary, through the final write and verification (inspector.py 845–847); a press can begin before its monitor callback advances `revision`. Audit PF3. — Claude Opus 5.5
         var highlight: Bool { PaneClickFocus.isHighlight(clickCount: clickCount, dragPoints: dragPoints) }
+        var shouldReturnFocus: Bool { !highlight || selection.delay != nil }
         var protectsSelection: Bool { highlight || firstTextClick }
 
         static func pressTime(timestamp: TimeInterval, receivedAt: TimeInterval) -> TimeInterval {
@@ -79,23 +81,24 @@ final class PaneClickFocusController {
                 return (admitted, max(now, pressedAt + doubleClickInterval))
             }
             let delay = PaneClickFocus.highlightDelay(clickCount: clickCount, dragPoints: dragPoints,
-                                                      hasActiveFlow: active || !flowRunning)
-            return (admitted, max(now, (releasedAt ?? now) + delay))
+                                                      hasActiveFlow: active || !flowRunning, selection: selection)
+            return (admitted, max(now, (releasedAt ?? now) + (delay ?? 0)))
         }
 
         /// A receipt can identify a live session missed at launch. It never skips “Ask in side chat”. — GPT-6.3 Astra
         func captureDeadline(until: TimeInterval, active: Bool, confirmed: Bool, epoch: UInt = 0, running: @autoclosure () -> Bool = false) -> TimeInterval {
-            guard highlight, let releasedAt, Capture.allowsEarlyFocus(active: active, epoch: epoch, confirmed: confirmed, running: running()) else { return until }
-            return min(until, releasedAt + PaneClickFocus.activeHighlightDelay)
+            guard highlight, let releasedAt, let delay = selection.delay, Capture.allowsEarlyFocus(active: active, epoch: epoch, confirmed: confirmed, running: running()) else { return until }
+            return min(until, releasedAt + delay)
         }
 
         /// A late Start still gets its capture allowance, overlapping the selection window. — GPT-6.3 Astra
         func deadlineAfterStart(now: TimeInterval) -> TimeInterval {
-            max((releasedAt ?? now) + PaneClickFocus.activeHighlightDelay, now + PaneClickFocus.captureOnStartDelay)
+            max((releasedAt ?? now) + (selection.delay ?? 0), now + PaneClickFocus.captureOnStartDelay)
         }
 
         func interruption(revision current: UInt, keys count: UInt32, flow: PaneClickFocus.FlowActivity,
                           pressed: @autoclosure () -> Bool) -> String? {
+            if !shouldReturnFocus { return "keep-selected" }
             if current != revision { return "newer-click-or-app-event" }
             if count != keys { return "newer-key" }
             if protectsSelection && !flow.permitsHighlight(capturedStopRevision: flowStopRevision) { return "flow-state-changed-after-admission" }
@@ -139,6 +142,7 @@ final class PaneClickFocusController {
     private var flowEpoch: UInt { flow.epoch }
     private var remembered: Target? // AX.queue owns this exact input reference; no text, rectangles learned from clicks, or disk history.
     private var writerLock: FileHandle? // The old helper's SingleInstance lock (helper_runtime.py 174–193), held for this process's life so a second Model Bar copy never becomes another Codex focus writer. macOS releases it on exit or crash. — Claude Opus 5.5
+    private(set) var selectionReturn: PaneClickFocus.SelectionReturn = .initial
     private(set) var isEnabled = false // Ethan's existing on/off choice; off pauses only Codex reads, writes and the tap (inspector.py toggleFocus_ 1099–1103). — Claude Opus 5.5
     var ownsCodexFocus: Bool { writerLock != nil } // Only the owner may show or change the choice: a held copy writing it would consume the one-time import before ownership transfers.
 
@@ -156,6 +160,7 @@ final class PaneClickFocusController {
             return // Like the old second instance, this copy stays out of Codex focus; it never quits or signals the owner.
         }
         writerLock = lock
+        selectionReturn = Preferences.selectionReturn(in: .standard)
         isEnabled = Self.importedPreference(in: .standard) // Still imported only here, after both ownership checks.
         let center = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.didDeactivateApplicationNotification,
@@ -190,6 +195,15 @@ final class PaneClickFocusController {
         UserDefaults.standard.set(enabled, forKey: Self.preferenceKey)
         if enabled { arm(reason: "turned-on") } else { disarm() }
         Log.info("pane-focus enabled=\(enabled)")
+    }
+
+    /// A preference change cancels old work. Never shorten a gesture already in progress. — GPT-6.3 Astra
+    func setSelectionReturn(_ choice: PaneClickFocus.SelectionReturn) {
+        precondition(Thread.isMainThread)
+        guard ownsCodexFocus, choice != selectionReturn else { return }
+        revision &+= 1
+        selectionReturn = choice
+        Preferences.saveSelectionReturn(choice, in: .standard)
     }
 
     private func arm(reason: String) {
@@ -260,7 +274,9 @@ final class PaneClickFocusController {
         let request = Request(revision: revision, keys: Self.keyCount, pid: app.processIdentifier, point: point,
                               clickCount: event.clickCount, dragPoints: hypot(point.x - down.point.x, point.y - down.point.y),
                               flowStopRevision: nil, pressedAt: down.timestamp,
-                              releasedAt: Request.pressTime(timestamp: event.timestamp, receivedAt: uptime))
+                              releasedAt: Request.pressTime(timestamp: event.timestamp, receivedAt: uptime),
+                              selection: selectionReturn)
+        guard request.shouldReturnFocus else { return } // No AX lookup, countdown or caret write for “Keep selected”.
         if request.highlight {
             // Keep distributed IPC off the mouse tap. A newer click cancels the query as well as the write.
             DispatchQueue.main.async { [weak self] in

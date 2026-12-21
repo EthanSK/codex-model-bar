@@ -54,6 +54,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         self.setupVoice(request, reply: reply)
     }
     private var settingsWindow: ModelBarSettingsWindowController?
+    private weak var settingsBar: WindowBar? // The toolbar which opened Settings, never an arbitrary frontmost one.
     private var settingsDefaultsObserver: NSObjectProtocol?
     private var updater: AppUpdater?
     private var hasClaudeSetupInProgress = false
@@ -191,6 +192,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
             if !CodexWindowTracker.windowExists(id) { bars[id] = nil } // Keep the view and last reading across Spaces and minimisation.
         }
         if madeBar { applyLatestReading() }
+        MainActor.assumeIsolated {
+            if let window = settingsWindow, window.window?.isVisible == true,
+               window.settings.snapshot.canShowToolbar != (settingsToolbar != nil) {
+                window.settings.refresh()
+            }
+        }
         offerClaudeSetupHint()
 
         let context = "requested=\(snapshot.shouldShowToolbar) codex-frontmost=\(snapshot.codexIsFrontmost) codex-context=\(snapshot.toolbarContextIsActive) frontmost-pid=\(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0) task-windows=\(snapshot.taskWindows.count) shown=[\(barContexts.joined(separator: ","))]"
@@ -203,12 +210,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     /// Builds the bar for a newly seen window, already showing the current model list.
     private func makeBar(for windowID: CGWindowID) -> WindowBar {
         let bar = WindowBar()
-        bar.view.onOpenSettings = { [weak self] in self?.showSettings() }
+        bar.view.onOpenSettings = { [weak self] in self?.openSettings(from: windowID) }
         bar.view.onSelect = { [weak self] model in self?.switchTo(model, from: windowID) }
         bar.view.onSelectEffort = { [weak self] effort in self?.changeEffort(to: effort, from: windowID) }
         bar.view.onCycleSpeed = { [weak self] in self?.changeSpeed(.cycle, from: windowID) }
         bar.view.onStatusClick = { [weak self] in self?.statusClicked() }
-        bar.view.menuProvider = { [weak self] in self?.makeMenu(for: windowID) ?? NSMenu() }
+        bar.view.menuProvider = { [weak self] in
+            guard let self else { return NSMenu() }
+            return self.makeMenu(for: windowID, models: self.allModels)
+        }
         bar.view.setCatalogModels(allModels)
         bar.view.setModels(visibleModels)
         bar.view.onSizeChange = { [weak self] in // Set after the first `setModels` so building a bar inside `layout` cannot restart it.
@@ -561,9 +571,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
 
     // MARK: - Right-click menu
 
-    private func makeMenu(for windowID: CGWindowID) -> NSMenu {
+    func makeMenu(for windowID: CGWindowID, models: [CodexModel]) -> NSMenu {
         let menu = NSMenu()
-        let identity = NSMenuItem(title: "\(AppInfo.displayName) \(AppInfo.version)", action: #selector(showToolbar(_:)), keyEquivalent: "")
+        let identity = NSMenuItem(title: SettingsPage.Group.app.title, action: #selector(showToolbar(_:)), keyEquivalent: "")
         identity.target = self
         identity.representedObject = windowID
         menu.addItem(identity)
@@ -571,6 +581,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
 
         let settings = NSMenuItem(title: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
         settings.target = self
+        settings.representedObject = windowID
         menu.addItem(settings)
         menu.addItem(.separator())
 
@@ -578,7 +589,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         let modelsItem = NSMenuItem(title: "Models", action: nil, keyEquivalent: "")
         let modelsMenu = NSMenu()
         let hidden = Preferences.hiddenModelIDs
-        for model in allModels where !model.hidden {
+        for model in models where !model.hidden {
             let item = NSMenuItem(title: model.displayName, action: #selector(toggleModel(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = model.id
@@ -588,47 +599,58 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         modelsItem.submenu = modelsMenu
         menu.addItem(modelsItem)
 
-        let refresh = NSMenuItem(title: "Refresh models", action: #selector(refreshFromMenu), keyEquivalent: "")
+        let refresh = NSMenuItem(title: SettingsRow.refresh.title, action: #selector(refreshFromMenu), keyEquivalent: "")
         refresh.target = self
         menu.addItem(refresh)
-        let setup = NSMenuItem(title: "Set up Claude…", action: #selector(setupClaude), keyEquivalent: "")
+        let setup = NSMenuItem(title: SettingsRow.claude.title, action: #selector(setupClaude), keyEquivalent: "")
         setup.target = self
         menu.addItem(setup)
-        let gemini = NSMenuItem(title: "Set up Gemini…", action: #selector(setupGemini), keyEquivalent: "")
+        let gemini = NSMenuItem(title: SettingsRow.gemini.title, action: #selector(setupGemini), keyEquivalent: "")
         gemini.target = self
         menu.addItem(gemini)
         menu.addItem(.separator())
         menu.addItem(composerOutline.menuItem())
-        let clickFocus = NSMenuItem(title: "Click chat to focus its composer", action: #selector(togglePaneClickFocus), keyEquivalent: "")
+        let clickFocus = NSMenuItem(title: SettingsRow.clickFocus.title, action: #selector(togglePaneClickFocus), keyEquivalent: "")
         clickFocus.target = self
         clickFocus.state = paneClickFocus.isEnabled ? .on : .off
         menu.addItem(clickFocus)
-        let scrolling = NSMenuItem(title: ArrowScroll.title, action: #selector(toggleArrowScroll), keyEquivalent: "")
+        let selection = NSMenuItem(title: SettingsRow.selectionReturn.title, action: nil, keyEquivalent: "")
+        let choices = NSMenu()
+        for option in PaneClickFocus.SelectionReturn.allCases {
+            let item = NSMenuItem(title: option.title, action: #selector(chooseSelectionReturn(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = option.rawValue
+            item.state = paneClickFocus.selectionReturn == option ? .on : .off
+            choices.addItem(item)
+        }
+        selection.submenu = choices
+        menu.addItem(selection)
+        let scrolling = NSMenuItem(title: SettingsRow.scroll.title, action: #selector(toggleArrowScroll), keyEquivalent: "")
         scrolling.target = self
         scrolling.state = arrowScroll.enabled ? .on : .off
         menu.addItem(scrolling)
 
         menu.addItem(.separator())
-        let check = NSMenuItem(title: "Check for updates…", action: #selector(checkForUpdates), keyEquivalent: "")
+        let check = NSMenuItem(title: SettingsRow.update.title, action: #selector(checkForUpdates), keyEquivalent: "")
         check.target = self
         check.isEnabled = updater?.canCheck ?? false
         menu.addItem(check)
-        let checks = NSMenuItem(title: "Check for updates automatically", action: #selector(toggleUpdateChecks), keyEquivalent: "")
+        let checks = NSMenuItem(title: SettingsRow.checks.title, action: #selector(toggleUpdateChecks), keyEquivalent: "")
         checks.target = self
         checks.state = updater?.automaticChecks == true ? .on : .off
         menu.addItem(checks)
-        let downloads = NSMenuItem(title: "Download updates automatically", action: #selector(toggleUpdateDownloads), keyEquivalent: "")
+        let downloads = NSMenuItem(title: SettingsRow.downloads.title, action: #selector(toggleUpdateDownloads), keyEquivalent: "")
         downloads.target = self
         downloads.state = updater?.automaticDownloads == true ? .on : .off
         downloads.isEnabled = updater?.automaticChecks == true
         menu.addItem(downloads)
         menu.addItem(.separator())
-        let login = NSMenuItem(title: "Open at login", action: #selector(toggleLoginItem), keyEquivalent: "")
+        let login = NSMenuItem(title: SettingsRow.login.title, action: #selector(toggleLoginItem), keyEquivalent: "")
         login.target = self
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(login)
 
-        let quit = NSMenuItem(title: "Quit \(AppInfo.displayName)", action: #selector(quit), keyEquivalent: "")
+        let quit = NSMenuItem(title: SettingsRow.quit.title, action: #selector(quit), keyEquivalent: "")
         quit.target = self
         menu.addItem(quit)
         return menu
@@ -636,7 +658,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
 
     /// Shows the normal controls in the existing toolbar that opened this menu. — GPT-6.1 Sol
     @objc private func showToolbar(_ sender: NSMenuItem) {
-        guard let panel = visibleToolbarPanel(for: sender) else {
+        revealToolbar(visibleToolbarPanel(for: sender.representedObject as? CGWindowID))
+    }
+
+    private var settingsToolbar: BarPanel? {
+        guard let settingsBar, let id = bars.first(where: { $0.value === settingsBar })?.key else { return nil }
+        return visibleToolbarPanel(for: id)
+    }
+
+    private func revealToolbar(_ panel: BarPanel?) {
+        guard let panel else {
             Log.info("toolbar-show result=unavailable")
             return
         }
@@ -644,8 +675,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         Log.info("toolbar-show panel=\(panel.windowNumber) visible=\(panel.isVisible)")
     }
 
-    private func visibleToolbarPanel(for item: NSMenuItem) -> BarPanel? {
-        guard let windowID = item.representedObject as? CGWindowID,
+    private func visibleToolbarPanel(for windowID: CGWindowID?) -> BarPanel? {
+        guard let windowID,
               tracker.snapshot.shouldShowToolbar,
               tracker.snapshot.taskWindows.contains(where: { $0.id == windowID && !$0.isMostlyCovered }),
               let panel = bars[windowID]?.panel, panel.isVisible else { return nil }
@@ -733,11 +764,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     @objc private func checkForUpdates() { updater?.checkForUpdates() }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
-        case #selector(showToolbar(_:)): return visibleToolbarPanel(for: item) != nil
+        case #selector(showToolbar(_:)): return visibleToolbarPanel(for: item.representedObject as? CGWindowID) != nil
         case #selector(showSettings): return !switcher.isBusy && !reasoningSwitcher.isBusy && !speedSwitcher.isBusy
-        case #selector(setupClaude): return !hasClaudeSetupInProgress
+        case #selector(setupClaude), #selector(setupGemini): return !hasClaudeSetupInProgress
         case #selector(checkForUpdates): return updater?.canCheck ?? false
+        case #selector(toggleUpdateChecks): return updater != nil
         case #selector(toggleUpdateDownloads): return updater?.automaticChecks == true
+        case #selector(chooseSelectionReturn(_:)): return paneClickFocus.ownsCodexFocus && paneClickFocus.isEnabled
         case #selector(togglePaneClickFocus), #selector(toggleArrowScroll): return paneClickFocus.ownsCodexFocus
         default: return true
         }
@@ -761,6 +794,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         refreshSettings()
     }
 
+    @objc private func chooseSelectionReturn(_ item: NSMenuItem) {
+        guard let key = item.representedObject as? String, let choice = PaneClickFocus.SelectionReturn(rawValue: key) else { return }
+        paneClickFocus.setSelectionReturn(choice)
+        refreshSettings()
+    }
+
     @objc private func togglePaneClickFocus() {
         paneClickFocus.setEnabled(!paneClickFocus.isEnabled)
         refreshSettings()
@@ -771,9 +810,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     // MARK: - Settings
 
     /// Ethan's small left cog opens one normal window; it never enters a model, speed, focus or Send path. — GPT-6.1 Sol
-    @objc private func showSettings() {
+    @objc private func showSettings(_ item: NSMenuItem) {
+        openSettings(from: item.representedObject as? CGWindowID)
+    }
+
+    private func openSettings(from windowID: CGWindowID?) {
         guard !switcher.isBusy, !reasoningSwitcher.isBusy, !speedSwitcher.isBusy else { return }
         MainActor.assumeIsolated {
+            if let windowID { settingsBar = bars[windowID] }
             if settingsWindow == nil {
                 let settings = ModelBarSettingsModel(read: { [weak self] in self?.settingsSnapshot() ?? .init() },
                     perform: { [weak self] action in try self?.performSettingsAction(action) })
@@ -796,7 +840,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
             downloadsAutomatically: updater?.automaticDownloads ?? false, canCheckForUpdates: updater?.canCheck ?? false,
             hasUpdater: updater != nil, hasSetupInProgress: hasClaudeSetupInProgress,
             opensAtLogin: SMAppService.mainApp.status == .enabled, focusesInputOnChatClick: paneClickFocus.isEnabled,
-            hasPaneClickFocus: paneClickFocus.ownsCodexFocus, arrowScroll: arrowScroll.enabled,
+            hasPaneClickFocus: paneClickFocus.ownsCodexFocus, selectionReturn: paneClickFocus.selectionReturn,
+            canShowToolbar: settingsToolbar != nil, arrowScroll: arrowScroll.enabled,
             followsPointer: arrowScroll.followsPointer,
             fasterArrowHolds: arrowScroll.tiersEnabled, accelerateArrowHolds: arrowScroll.accelerates)
     }
@@ -816,6 +861,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         case let .automaticChecks(enabled): updater?.automaticChecks = enabled
         case let .automaticDownloads(enabled): updater?.automaticDownloads = enabled
         case let .openAtLogin(enabled): try setLoginItem(enabled)
+        case .showToolbar: revealToolbar(settingsToolbar)
+        case .quit: quit()
+        case let .selectionReturn(choice): paneClickFocus.setSelectionReturn(choice)
         case let .focusInputOnChatClick(enabled): paneClickFocus.setEnabled(enabled)
         case let .arrowScroll(enabled): setArrowScroll(enabled)
         case let .followsPointer(enabled):
@@ -839,7 +887,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         settings.target = self
         appMenu.addItem(settings)
         appMenu.addItem(.separator())
-        let quitItem = NSMenuItem(title: "Quit \(AppInfo.displayName)", action: #selector(quit), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: SettingsRow.quit.title, action: #selector(quit), keyEquivalent: "q")
         quitItem.target = self
         appMenu.addItem(quitItem)
         appItem.submenu = appMenu

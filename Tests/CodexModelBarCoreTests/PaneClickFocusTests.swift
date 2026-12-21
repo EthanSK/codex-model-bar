@@ -171,8 +171,8 @@ final class PaneClickFocusTests: XCTestCase {
 
     func testDoubleTripleAndDraggedHighlightsProtectActionsAndIdleDictation() {
         for (count, distance): (Int, CGFloat) in [(2, 0), (3, 0), (1, 4.1)] {
-            XCTAssertEqual(PaneClickFocus.highlightDelay(clickCount: count, dragPoints: distance, hasActiveFlow: true), 2)
-            XCTAssertEqual(PaneClickFocus.highlightDelay(clickCount: count, dragPoints: distance, hasActiveFlow: false), 3)
+            XCTAssertEqual(PaneClickFocus.highlightDelay(clickCount: count, dragPoints: distance, hasActiveFlow: true), 1)
+            XCTAssertEqual(PaneClickFocus.highlightDelay(clickCount: count, dragPoints: distance, hasActiveFlow: false), 1.5)
         }
     }
 
@@ -202,7 +202,7 @@ final class PaneClickFocusTests: XCTestCase {
         flow.receive(.typingStarted)
         let plan = try XCTUnwrap(PaneClickFocus.plan(click: body(side, pane: "side"), focus: editor(main, pane: "main"), point: CGPoint(x: 800, y: 300)))
         XCTAssertEqual(plan.pane, "side")
-        XCTAssertEqual(PaneClickFocus.highlightDelay(clickCount: 2, dragPoints: 0, hasActiveFlow: flow.isActive), 2)
+        XCTAssertEqual(PaneClickFocus.highlightDelay(clickCount: 2, dragPoints: 0, hasActiveFlow: flow.isActive), 1)
         XCTAssertNil(editor(main, pane: "main").conversationIndex(matching: plan, window: 1))
         var fresh = body(side, pane: "side") // A new ancestry may have a different leaf/wrapper; the measured pane and native window must still match.
         fresh.nodes.insert(.init(role: "AXGroup"), at: 0)

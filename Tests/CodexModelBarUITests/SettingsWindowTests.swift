@@ -1,9 +1,96 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import CodexModelBar
 import CodexModelBarCore
 
 @MainActor final class SettingsWindowTests: XCTestCase {
+    /// Exercise the menu actually used by BarView against every row rendered by the window.
+    /// Even a new submenu must resolve to a real control. Settings itself just opens this window. — GPT-6.3 Astra
+    func testEveryRightClickCommandIsInSettings() throws {
+        let app = AppController()
+        let models = [CodexModel(id: "visible-id", displayName: "Example"), CodexModel(id: "hidden-id", displayName: "Hidden", hidden: true)]
+        let snapshot = ModelBarSettingsSnapshot(models: models)
+        let menu = app.makeMenu(for: 42, models: models)
+        let groups = SettingsPage.allCases.flatMap(\.groups)
+        XCTAssertEqual(Set(groups), Set(SettingsPage.Group.allCases))
+        let rows = groups.flatMap { snapshot.rows(in: $0) }
+        XCTAssertEqual(Set(rows).count, rows.count)
+        XCTAssertFalse(rows.contains(.model(id: "hidden-id", title: "Hidden")))
+        XCTAssertTrue(rows.contains(.model(id: "visible-id", title: "Example")))
+        XCTAssertEqual(menu.items.first?.title, SettingsPage.Group.app.title)
+        XCTAssertEqual(menu.items.first?.representedObject as? CGWindowID, 42)
+        XCTAssertTrue(rows.contains(.showToolbar))
+        XCTAssertTrue(rows.contains(.quit))
+        XCTAssertTrue(rows.contains(.clickFocus))
+        XCTAssertTrue(rows.contains(.selectionReturn))
+        XCTAssertTrue(rows.contains(.outline))
+        XCTAssertTrue(rows.contains(.glow))
+        var window = Set(rows.map(\.title))
+        if rows.contains(.color) { window.formUnion(ComposerOutlineStyle.Color.allCases.map(\.title)) }
+        if rows.contains(.thickness) { window.formUnion(ComposerOutlineStyle.Thickness.allCases.map(\.title)) }
+        if rows.contains(.selectionReturn) { window.formUnion(PaneClickFocus.SelectionReturn.allCases.map(\.title)) }
+        func check(_ current: NSMenu) {
+            for item in current.items where !item.isSeparatorItem {
+                if let child = item.submenu { check(child); continue }
+                XCTAssertNotNil(item.action)
+                if item === menu.items.first || (item.title == "Settings…" && item.menu === menu) { continue }
+                XCTAssertTrue(window.contains(item.title), "Missing from Settings: \(item.title)")
+            }
+        }
+        check(menu)
+        let selection = try XCTUnwrap(menu.items.first { $0.title == SettingsRow.selectionReturn.title }?.submenu)
+        XCTAssertEqual(selection.items.map(\.title), PaneClickFocus.SelectionReturn.allCases.map(\.title))
+        XCTAssertEqual(selection.items.filter { $0.state == .on }.map(\.title), [PaneClickFocus.SelectionReturn.initial.title])
+        XCTAssertTrue(selection.items.allSatisfy { !app.validateMenuItem($0) }, "An instance without the focus lock cannot change it")
+        XCTAssertFalse(app.validateMenuItem(try XCTUnwrap(menu.items.first)))
+    }
+
+    func testSelectionPreferenceIsIndependentOfAppearanceAndSurvivesReopening() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let style = ComposerOutlineStyle(isShown: false, color: .green, thickness: .thick, glows: false)
+        Preferences.saveComposerOutline(style, in: defaults)
+        let model = ModelBarSettingsModel(read: {
+            .init(outline: Preferences.composerOutline(in: defaults), selectionReturn: Preferences.selectionReturn(in: defaults))
+        }, perform: { action in
+            guard case let .selectionReturn(mode) = action else { return XCTFail("Unexpected setting") }
+            Preferences.saveSelectionReturn(mode, in: defaults)
+        })
+        XCTAssertEqual(model.snapshot.selectionReturn, .oneSecond)
+        for choice in PaneClickFocus.SelectionReturn.allCases.reversed() {
+            model.send(.selectionReturn(choice))
+            XCTAssertEqual(model.snapshot.selectionReturn, choice)
+            XCTAssertEqual(Preferences.selectionReturn(in: try XCTUnwrap(UserDefaults(suiteName: suite))), choice)
+            XCTAssertEqual(model.snapshot.outline, style)
+        }
+        defaults.set("unknown", forKey: "composerSelectionReturn")
+        model.refresh()
+        XCTAssertEqual(model.snapshot.selectionReturn, .oneSecond)
+    }
+
+    func testAllPagesLayoutWithoutOpeningAWindowOrSendingAnAction() throws {
+        let state = ModelBarSettingsSnapshot(models: [.init(id: "example", displayName: "Example")],
+            focusesInputOnChatClick: true, hasPaneClickFocus: true, canShowToolbar: true)
+        let model = ModelBarSettingsModel(read: { state }, perform: { _ in XCTFail("Opening a page must not change it") })
+        for page in SettingsPage.allCases {
+            for size in [NSSize(width: 730, height: 490), NSSize(width: 600, height: 370)] {
+                let host = NSHostingView(rootView: ModelBarSettingsView(settings: model, initialPage: page))
+                host.setFrameSize(size)
+                host.layoutSubtreeIfNeeded()
+                XCTAssertNil(host.window)
+                XCTAssertEqual(host.frame.size, size)
+                if let path = ProcessInfo.processInfo.environment["MODEL_BAR_SETTINGS_RENDER"] {
+                    let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                    host.cacheDisplay(in: host.bounds, to: image)
+                    let png = try XCTUnwrap(image.representation(using: .png, properties: [:]))
+                    try png.write(to: URL(fileURLWithPath: path).appendingPathComponent("\(page)-\(Int(size.width)).png"))
+                }
+            }
+        }
+    }
+
     func testCogOpensSettingsWithoutInvokingAnyChatAction() throws {
         let bar = BarView(frame: .zero)
         bar.setModels([CodexModel(id: "sol", displayName: "Sol")])

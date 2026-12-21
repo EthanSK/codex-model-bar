@@ -182,12 +182,30 @@ public enum PaneClickFocus {
             && frame.maxX <= outer.maxX + 1 && frame.maxY <= outer.maxY + 1 // Exact Rect.inside contract from pane_model.py28–32; CGRect.contains lost the original one-point allowance during migration.
     }
 
-    /// Give “Ask in side chat” two seconds after selection. Idle Flow still needs its pre-dictation window. — GPT-6.3 Astra
-    public static let activeHighlightDelay: TimeInterval = 2
+    /// “Half the wait” covers both Ask in side chat and the longer idle window for
+    /// starting dictation. Preserve the previous pair as an explicit choice. — GPT-6.3 Astra
+    public enum SelectionReturn: String, CaseIterable {
+        case oneSecond, twoSeconds, keepSelected
+        public static let initial = SelectionReturn.oneSecond
+
+        public var delay: TimeInterval? {
+            switch self {
+            case .oneSecond: return 1
+            case .twoSeconds: return 2
+            case .keepSelected: return nil
+            }
+        }
+
+        public var idleDelay: TimeInterval? { delay.map { $0 * 1.5 } }
+    }
+
     public static let captureOnStartDelay: TimeInterval = 0.3
 
-    public static func highlightDelay(clickCount: Int, dragPoints: CGFloat, hasActiveFlow: Bool) -> TimeInterval {
-        isHighlight(clickCount: clickCount, dragPoints: dragPoints) ? (hasActiveFlow ? activeHighlightDelay : 3) : 0
+    /// nil leaves a highlighted message alone. Ordinary clicks still ready the clicked pane. — GPT-6.3 Astra
+    public static func highlightDelay(clickCount: Int, dragPoints: CGFloat, hasActiveFlow: Bool,
+                                      selection: SelectionReturn = .initial) -> TimeInterval? {
+        guard isHighlight(clickCount: clickCount, dragPoints: dragPoints) else { return 0 }
+        return hasActiveFlow ? selection.delay : selection.idleDelay
     }
 
     private static let controlRoles: Set<String> = ["AXButton", "AXLink", "AXTextArea", "AXTextField", "AXComboBox",

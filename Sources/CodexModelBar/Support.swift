@@ -89,6 +89,16 @@ enum Preferences {
         set { UserDefaults.standard.set(Array(newValue).sorted(), forKey: hiddenKey) }
     }
 
+    private static let selectionReturnKey = "composerSelectionReturn"
+
+    static func selectionReturn(in defaults: UserDefaults) -> PaneClickFocus.SelectionReturn {
+        defaults.string(forKey: selectionReturnKey).flatMap(PaneClickFocus.SelectionReturn.init(rawValue:)) ?? .initial
+    }
+
+    static func saveSelectionReturn(_ choice: PaneClickFocus.SelectionReturn, in defaults: UserDefaults) {
+        defaults.set(choice.rawValue, forKey: selectionReturnKey)
+    }
+
     /// The composer outline's look from the right-click menu; an unset choice keeps its default. — Claude Opus 5.5
     static func composerOutline(in defaults: UserDefaults) -> ComposerOutlineStyle {
         let standard = ComposerOutlineStyle()

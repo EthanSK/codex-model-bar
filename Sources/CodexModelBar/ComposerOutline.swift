@@ -112,7 +112,7 @@ final class ComposerOutline: NSObject {
     /// The "Composer outline" submenu for the toolbar's right-click menu. — Claude Opus 5.5
     func menuItem() -> NSMenuItem {
         let menu = NSMenu()
-        menu.addItem(item("Show", action: #selector(toggleShown), isOn: style.isShown))
+        menu.addItem(item(SettingsRow.outline.title, action: #selector(toggleShown), isOn: style.isShown))
         menu.addItem(.separator())
         for color in ComposerOutlineStyle.Color.allCases {
             menu.addItem(item(color.title, action: #selector(chooseColor(_:)), isOn: style.color == color, value: color.rawValue))
@@ -122,8 +122,8 @@ final class ComposerOutline: NSObject {
             menu.addItem(item(thickness.title, action: #selector(chooseThickness(_:)), isOn: style.thickness == thickness, value: thickness.rawValue))
         }
         menu.addItem(.separator())
-        menu.addItem(item("Glow", action: #selector(toggleGlow), isOn: style.glows))
-        let parent = NSMenuItem(title: "Composer outline", action: nil, keyEquivalent: "")
+        menu.addItem(item(SettingsRow.glow.title, action: #selector(toggleGlow), isOn: style.glows))
+        let parent = NSMenuItem(title: SettingsPage.Group.outline.title, action: nil, keyEquivalent: "")
         parent.submenu = menu
         return parent
     }

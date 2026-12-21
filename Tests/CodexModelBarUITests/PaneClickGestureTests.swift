@@ -44,7 +44,7 @@ final class PaneClickGestureTests: XCTestCase {
                         let revision = click.revision + (nextPress <= due ? 1 : 0)
                         guard pending.interruption(revision: revision, keys: 12, flow: flow, pressed: false) == nil else { continue }
                         XCTAssertNotNil(path.conversationIndex(matching: plan, window: 7))
-                        XCTAssertEqual(due - now, active ? 2 : 3, accuracy: 0.00001)
+                        XCTAssertEqual(due - now, active ? 1 : 1.5, accuracy: 0.00001)
                         writes.append(i + 1)
                     }
                     XCTAssertEqual(writes, [releases.count], "\(pane) \(releases) active=\(active)")
@@ -59,30 +59,30 @@ final class PaneClickGestureTests: XCTestCase {
             click.releasedAt = 10
             let plan = click.admission(hit: hit(pane), now: 10.117, doubleClickInterval: 0.8,
                                        stop: 0, active: false)
-            XCTAssertEqual(plan.until, 13, accuracy: 0.0001)
-            XCTAssertGreaterThan(plan.until, 12.547)
+            XCTAssertEqual(plan.until, 11.5, accuracy: 0.0001)
+            XCTAssertGreaterThan(plan.until, 11.25)
             XCTAssertEqual(plan.request.captureDeadline(until: plan.until, active: false, confirmed: true), plan.until)
             XCTAssertEqual(click.admission(hit: hit(pane), now: 10.117, doubleClickInterval: 0.8,
-                                           stop: 0, active: false, flowRunning: false).until, 12, accuracy: 0.0001)
+                                           stop: 0, active: false, flowRunning: false).until, 11, accuracy: 0.0001)
             for count in [1, 3] {
                 var other = request(count, at: 9.8, pane: pane, drag: count == 1 ? 10 : 0)
                 other.releasedAt = 10
                 XCTAssertEqual(other.admission(hit: hit(pane), now: 10.12, doubleClickInterval: 0.8,
-                                               stop: 0, active: false, flowRunning: false).until, 12)
+                                               stop: 0, active: false, flowRunning: false).until, 11)
             }
         }
     }
 
-    func testAskInSideChatGetsTwoSecondsEvenWithImmediateCapture() {
+    func testAskInSideChatGetsOneSecondEvenWithImmediateCapture() {
         for pane in ["main", "side"] {
             for count in [1, 2, 3] {
                 var click = request(count, at: 9.8, pane: pane, drag: count == 1 ? 10 : 0)
                 click.releasedAt = 10
                 let plan = click.admission(hit: hit(pane), now: 10.11, doubleClickInterval: 0.8,
                                            stop: 0, active: true)
-                XCTAssertEqual(plan.until, 12)
+                XCTAssertEqual(plan.until, 11)
                 for confirmed in [false, true] {
-                    XCTAssertEqual(click.captureDeadline(until: plan.until, active: true, confirmed: confirmed), 12)
+                    XCTAssertEqual(click.captureDeadline(until: plan.until, active: true, confirmed: confirmed), 11)
                 }
                 XCTAssertNotNil(plan.request.interruption(revision: click.revision + 1, keys: 12, flow: .init(), pressed: false))
                 XCTAssertNotNil(plan.request.interruption(revision: click.revision, keys: 13, flow: .init(), pressed: false))
@@ -96,8 +96,34 @@ final class PaneClickGestureTests: XCTestCase {
     func testStartingFlowDuringASelectionKeepsActionWindowAndLateCaptureTime() {
         var click = request(2, at: 9.9)
         click.releasedAt = 10
-        XCTAssertEqual(click.deadlineAfterStart(now: 10.25), 12)
-        XCTAssertEqual(click.deadlineAfterStart(now: 12.5), 12.8, accuracy: 0.001)
+        XCTAssertEqual(click.deadlineAfterStart(now: 10.25), 11)
+        XCTAssertEqual(click.deadlineAfterStart(now: 11.4), 11.7, accuracy: 0.001)
+    }
+
+    func testKeepSelectedSkipsOnlyHighlightsAndLongerRestoresBothOldWindows() {
+        for pane in ["main", "side"] {
+            for (count, drag) in [(2, 0.0), (3, 0.0), (1, 20.0)] {
+                var click = request(count, at: 9.8, pane: pane, drag: drag)
+                click.releasedAt = 10
+                click.selection = .keepSelected
+                XCTAssertFalse(click.shouldReturnFocus)
+                XCTAssertEqual(click.interruption(revision: click.revision, keys: 12, flow: .init(), pressed: false), "keep-selected")
+                click.selection = .twoSeconds
+                XCTAssertTrue(click.shouldReturnFocus)
+                for active in [false, true] {
+                    let plan = click.admission(hit: hit(pane), now: 10.1, doubleClickInterval: 0.8, stop: 0, active: active)
+                    XCTAssertEqual(plan.until, active ? 12 : 13)
+                    XCTAssertEqual(plan.request.captureDeadline(until: plan.until, active: active,
+                                                                confirmed: true, running: true), 12)
+                    XCTAssertEqual(plan.request.deadlineAfterStart(now: 10.1), 12)
+                    XCTAssertEqual(plan.request.deadlineAfterStart(now: 12.6), 12.9, accuracy: 0.001)
+                }
+            }
+            var single = request(1, at: 0, pane: pane)
+            single.selection = .keepSelected
+            XCTAssertTrue(single.shouldReturnFocus)
+            XCTAssertEqual(single.admission(hit: hit(pane), now: 0.1, doubleClickInterval: 0.8, stop: 0, active: true).until, 0.8)
+        }
     }
 
     func testRestartDuringTypingCanAcceptOnlyThatLiveSelectionBeforeFirstBroadcast() {
@@ -111,12 +137,12 @@ final class PaneClickGestureTests: XCTestCase {
                 click.releasedAt = 10
                 let plan = click.admission(hit: hit(pane), now: 10.11, doubleClickInterval: 0.8,
                                            stop: 0, active: flow.isActive)
-                XCTAssertEqual(plan.until, 13, accuracy: 0.001)
+                XCTAssertEqual(plan.until, 11.5, accuracy: 0.001)
                 for time in [10.0, 9.8] {
                     let confirmed = capture.matches(["version": 1, "sourcePID": 42, "selectedAt": time])
                     let due = click.captureDeadline(until: plan.until, active: false, confirmed: confirmed,
                                                     epoch: flow.epoch, running: true)
-                    XCTAssertEqual(due, time == 10 ? 12 : 13, accuracy: 0.001)
+                    XCTAssertEqual(due, time == 10 ? 11 : 11.5, accuracy: 0.001)
                 }
             }
         }
@@ -176,8 +202,8 @@ final class PaneClickGestureTests: XCTestCase {
         XCTAssertEqual(due(first, "AXStaticText", interval: 0.33), 10.33, accuracy: 0.00001)
         XCTAssertEqual(due(first, "AXStaticText", now: 11), 11)
         XCTAssertEqual(due(first, "AXGroup"), 10.2)
-        XCTAssertEqual(due(request(1, at: 10, drag: 5), "AXStaticText"), 12.2, accuracy: 0.00001)
-        XCTAssertEqual(due(request(2, at: 10), "AXStaticText"), 12.2, accuracy: 0.00001)
+        XCTAssertEqual(due(request(1, at: 10, drag: 5), "AXStaticText"), 11.2, accuracy: 0.00001)
+        XCTAssertEqual(due(request(2, at: 10), "AXStaticText"), 11.2, accuracy: 0.00001)
     }
 
     func testMissingOrFutureEventTimeCannotSkipOrExtendRecognition() {
