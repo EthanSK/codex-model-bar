@@ -279,10 +279,10 @@ final class ComposerOutline: NSObject {
 
     private static func geometry(_ input: AXUIElement, owner: pid_t?, source: PasteSource) -> FocusRead {
         guard let inputBounds = CodexWindowTracker.axFrame(input) else { return .missing("input-frame-unavailable") }
-        let parent = AX.parent(input)
-        let box = parent.flatMap(CodexWindowTracker.axFrame)
-        let classes: [String] = parent.flatMap { AX.attribute($0, "AXDOMClassList") } ?? []
-        return .found(input: input, composerBounds: visibleComposerBounds(inputBounds: inputBounds, parentBounds: box, parentClasses: classes), keyboardOwnerPID: owner, source: source)
+        let container = outlineContainer(of: input, parent: AX.parent, classes: { AX.attribute($0, "AXDOMClassList") ?? [] })
+        let bounds = visibleComposerBounds(inputBounds: inputBounds, parentBounds: container.flatMap { CodexWindowTracker.axFrame($0.element) },
+                                           parentClasses: container?.classes ?? [])
+        return .found(input: input, composerBounds: bounds, keyboardOwnerPID: owner, source: source)
     }
 
     enum PasteSource: String { case focused, remembered, primary, sole }
@@ -352,13 +352,38 @@ final class ComposerOutline: NSObject {
         return chosen.map { ($0.input.input, $0.source) }
     }
 
+    /// Chromium may expose the scrolling frame or input wrapper between the editor and its painted body.
+    /// Walk only those two layout layers for drawing. This never establishes focus or authorises input. — GPT-6.3 Astra
+    static func outlineContainer<Element>(of input: Element, parent: (Element) -> Element?, classes: (Element) -> [String])
+        -> (element: Element, classes: [String])? {
+        guard let direct = parent(input) else { return nil }
+        let original = classes(direct)
+        var node = direct
+        var names = original
+        for _ in 0..<2 {
+            let scrollFrame = names.contains("overflow-y-auto") && names.contains { $0.hasPrefix("Frame-") }
+            guard scrollFrame || names.contains(where: { $0.hasPrefix("ComposerLayoutInput-") }),
+                  let next = parent(node) else { break }
+            node = next
+            names = classes(node)
+            if CodexComposerFocus.isKnownComposerContainer(names) { return (node, names) }
+        }
+        return (direct, original)
+    }
+
     /// Fit the painted box, while retaining the existing text-area fallback if Codex restructures it. — GPT-6.1 Sol
     static func visibleComposerBounds(inputBounds: CGRect, parentBounds: CGRect?, parentClasses: [String]) -> CGRect {
-        guard let parentBounds, parentBounds.contains(inputBounds) else { return inputBounds }
-        // Ethan's "slight gap": native edge pixels on Codex 26.1201.41126 put this layout body's paint one point inside its AX frame. Apply that fit only to the measured component, matching the CSS-module base name rather than its changing hash; never shrink a bare text area or an unknown replacement container. The outline path and radius then follow this painted box. — GPT-6.1 Sol
-        guard CodexComposerFocus.isKnownComposerContainer(parentClasses) else { return parentBounds }
-        let paintedBounds = parentBounds.insetBy(dx: 1, dy: 1)
-        return paintedBounds.contains(inputBounds) ? paintedBounds : parentBounds
+        guard let parentBounds else { return inputBounds }
+        // Ethan's “max height” is the visible body. A scrolling editor can extend above or below it,
+        // even by more than a screen. Require horizontal fit and real vertical overlap instead of full containment.
+        // Keep the one-point paint inset measured on Codex 26.1201.41126. — GPT-6.3 Astra
+        guard CodexComposerFocus.isKnownComposerContainer(parentClasses) else {
+            return parentBounds.contains(inputBounds) ? parentBounds : inputBounds
+        }
+        guard inputBounds.minX >= parentBounds.minX, inputBounds.maxX <= parentBounds.maxX,
+              !parentBounds.intersection(inputBounds).isEmpty else { return inputBounds }
+        let painted = parentBounds.insetBy(dx: 1, dy: 1)
+        return inputBounds.minX >= painted.minX && inputBounds.maxX <= painted.maxX ? painted : parentBounds
     }
 
 }

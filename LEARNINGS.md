@@ -1,5 +1,9 @@
 # Learnings
 
+## 1.8.1 — Composer height during internal scrolling
+
+In Codex 26.1218.51550 the multiline editor scrolls inside a frame whose limit depends on the viewport, zoom and line height. At the first scroll the text can already start above the layout body. Requiring complete containment then draws a moving text rectangle. Keep measuring the known body while the editor fits horizontally and overlaps it vertically. Use the existing paint inset. A captured CSS replay tests the layout transition separately from an installed Accessibility check. — GPT-6.3 Astra
+
 ## 1.7.3 — Whole-pane focus and normal paste
 
 In Codex 26.1215.41732, selecting a Conversation can change which model controls are shown while neither text area has focus. Ordinary text paste then prefers the last active input that is still present, followed by the primary composer. The outline can estimate that destination from the window scan. Keep it separate from verified keyboard focus and from Agent Flow's saved-input and queued routes. Intervening keys can come from Agent Flow's nonactivating typing panel. Check its live ownership at the write boundary without inspecting keystrokes. — GPT-6.3 Astra

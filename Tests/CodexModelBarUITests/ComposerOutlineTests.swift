@@ -164,6 +164,56 @@ final class ComposerOutlineTests: XCTestCase {
         XCTAssertEqual(ComposerOutline.visibleComposerBounds(inputBounds: input, parentBounds: .zero, parentClasses: classes), input)
     }
 
+    func testOutlineFollowsTheVisibleBodyThroughWrappingScrollingResizeAndDeletion() {
+        let classes = ["ComposerLayoutBody-layout", "ClippedBody-decoration"]
+        // Main and narrower side input. Each tuple is (width, text height, visible text height, scroll offset).
+        for width: CGFloat in [739, 383] {
+            let states: [(CGFloat, CGFloat, CGFloat, CGFloat)] = [
+                (width, 45, 45, 0), (width, 90, 90, 0), (width, 180, 180, 0),
+                (width, 210, 189, 21), (width, 405, 180, 225), (width, 1800, 180, 1620),
+                (width, 1800, 180, 810), (width, 1800, 180, 0),
+                (width - 90, 2160, 135, 2025), (width, 1800, 270, 940),
+                (width, 270, 270, 0), (width, 90, 90, 0), (width, 45, 45, 0)
+            ]
+            for (w, textHeight, visibleHeight, scroll) in states {
+                let box = CGRect(x: 240, y: 900 - visibleHeight, width: w, height: visibleHeight + 64)
+                let editor = CGRect(x: 253, y: box.minY + 16 - scroll, width: w - 26, height: textHeight)
+                let target = ComposerOutline.visibleComposerBounds(inputBounds: editor, parentBounds: box, parentClasses: classes)
+                XCTAssertEqual(target, box.insetBy(dx: 1, dy: 1), "text=\(textHeight) scroll=\(scroll)")
+            }
+        }
+    }
+
+    func testScrollWrappersOnlyResolveToTheKnownBody() {
+        let body = ["ComposerLayoutBody-current"]
+        let wrapper = ["ComposerLayoutInput-current"]
+        let scroll = ["Frame-current", "Multiline-current", "overflow-y-auto"]
+        func container(_ path: [[String]]) -> Int? {
+            ComposerOutline.outlineContainer(of: -1, parent: { $0 + 1 < path.count ? $0 + 1 : nil },
+                                              classes: { path[$0] })?.element
+        }
+        XCTAssertNil(container([]))
+        XCTAssertEqual(container([body]), 0)
+        XCTAssertEqual(container([scroll, body]), 1)
+        XCTAssertEqual(container([wrapper, body]), 1)
+        XCTAssertEqual(container([scroll, wrapper, body]), 2)
+        XCTAssertEqual(container([scroll, wrapper]), 0)
+        XCTAssertEqual(container([scroll, ["Conversation"], body]), 0)
+        XCTAssertEqual(container([["overflow-y-auto"], body]), 0)
+    }
+
+    func testOversizeEditorDoesNotAdoptAnUnrelatedOrStaleParent() {
+        let box = CGRect(x: 100, y: 500, width: 400, height: 200)
+        let editor = CGRect(x: 112, y: 100, width: 376, height: 600)
+        let known = ["ComposerLayoutBody-example"]
+        let fullWidth = CGRect(x: 100, y: 100, width: 400, height: 600)
+        XCTAssertEqual(ComposerOutline.visibleComposerBounds(inputBounds: fullWidth, parentBounds: box, parentClasses: known), box)
+        for other in [box.offsetBy(dx: 20, dy: 0), box.offsetBy(dx: 0, dy: 200), .zero] {
+            XCTAssertEqual(ComposerOutline.visibleComposerBounds(inputBounds: editor, parentBounds: other, parentClasses: known), editor)
+        }
+        XCTAssertEqual(ComposerOutline.visibleComposerBounds(inputBounds: editor, parentBounds: box, parentClasses: ["ScrollView"]), editor)
+    }
+
     func testAgentFlowCanHoldTheKeyboardOnlyWhileCodexStaysFrontmost() {
         let codexPID: pid_t = 101
         let agentFlowPID: pid_t = 202
