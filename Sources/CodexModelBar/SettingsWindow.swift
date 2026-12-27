@@ -261,6 +261,7 @@ struct ModelBarSettingsView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
+        .windowZoom(minWidth: 520, minHeight: 340)
         .frame(minWidth: 600, minHeight: 370)
     }
 
