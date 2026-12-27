@@ -339,7 +339,31 @@ final class PaneClickGestureTests: XCTestCase {
         }
     }
 
-    func testMissingFocusAfterTextClickSpacesOneReadAndRequiresFreshConversationProof() {
+    func testBusySideChatStillRequiresProofWhenItsFirstRereadTakes233Milliseconds() {
+        typealias Read = PaneClickFocusController.FocusRead
+        // A real side-chat recheck completed 233 ms after the missing read.
+        // The former 200 ms write-verification budget discarded even valid evidence here.
+        let start = 10.0
+        let late = start + 0.233
+        XCTAssertEqual(Read.resolve(sameWindow: true, retryDeadline: start + Read.budget, now: late), .proveConversation)
+        XCTAssertEqual(Read.resolve(sameWindow: false, retryDeadline: start + Read.budget, now: late), .stop)
+    }
+
+    func testMissingFocusReadsShareOneDeadlineAndStopOnWindowChange() {
+        typealias Read = PaneClickFocusController.FocusRead
+        let deadline = 10.0 + Read.budget
+        func decision(_ attempt: Int, _ now: TimeInterval, _ match: Bool? = nil) -> Read {
+            Read.resolve(sameWindow: match, retryDeadline: deadline, now: now, missingFocus: true, attempt: attempt)
+        }
+        XCTAssertEqual(decision(1, 10.233), .retry)
+        XCTAssertEqual(decision(2, 10.4), .retry)
+        XCTAssertEqual(decision(3, 10.5), .stop)
+        XCTAssertEqual(decision(1, 10.233, false), .stop)
+        XCTAssertEqual(decision(1, deadline - 0.01), .stop)
+        XCTAssertEqual(decision(1, deadline), .stop)
+    }
+
+    func testMissingFocusAfterTextClickSpacesReadsAndRequiresFreshConversationProof() {
         typealias Read = PaneClickFocusController.FocusRead
         let now = 10.0
         let deadline = now + Read.budget
@@ -348,7 +372,7 @@ final class PaneClickGestureTests: XCTestCase {
         XCTAssertEqual(Read.resolve(sameWindow: nil, retryDeadline: nil, now: now), .retry)
         XCTAssertGreaterThan(Read.delay, 0)
         XCTAssertLessThan(Read.delay, Read.budget)
-        XCTAssertLessThanOrEqual(Read.budget, 0.2)
+        XCTAssertLessThanOrEqual(Read.budget, 0.75)
         for match: Bool? in [true, false, nil] {
             let decision = Read.resolve(sameWindow: match, retryDeadline: deadline, now: now + Read.delay)
             XCTAssertEqual(decision, match == false ? .stop : .proveConversation)

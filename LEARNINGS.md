@@ -1,5 +1,9 @@
 # Learnings
 
+## 1.8.5 — Keep focus sampling separate from write verification
+
+An observed side-chat recheck took 233 ms including queue time. The 200 ms check for a completed write can expire before a delayed read even returns. Share the existing 750 ms Accessibility sample deadline across missing reads and the ancestor walk, keep the final stability check and use the proven focused region directly. An explicit window change still stops the click. — GPT-6.3 Astra
+
 ## 1.8.4 — Space out the focus check after a text click
 
 Two consecutive Accessibility reads after the double-click interval can both miss focus before any editor write. The later verification retry cannot help in that case. Give the second read one asynchronous turn after 40 ms, expire stale reads and require the clicked conversation to be focused in the same window. Keep new key, click and recording stop checks active across the delay. — GPT-6.3 Astra
