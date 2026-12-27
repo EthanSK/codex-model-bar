@@ -339,6 +339,23 @@ final class PaneClickGestureTests: XCTestCase {
         }
     }
 
+    func testMissingFocusAfterTextClickSpacesOneReadAndRequiresFreshConversationProof() {
+        typealias Read = PaneClickFocusController.FocusRead
+        let now = 10.0
+        let deadline = now + Read.budget
+        XCTAssertEqual(Read.resolve(sameWindow: true, retryDeadline: nil, now: now), .ready)
+        XCTAssertEqual(Read.resolve(sameWindow: false, retryDeadline: nil, now: now), .stop)
+        XCTAssertEqual(Read.resolve(sameWindow: nil, retryDeadline: nil, now: now), .retry)
+        XCTAssertGreaterThan(Read.delay, 0)
+        XCTAssertLessThan(Read.delay, Read.budget)
+        XCTAssertLessThanOrEqual(Read.budget, 0.2)
+        for match: Bool? in [true, false, nil] {
+            let decision = Read.resolve(sameWindow: match, retryDeadline: deadline, now: now + Read.delay)
+            XCTAssertEqual(decision, match == false ? .stop : .proveConversation)
+            XCTAssertEqual(Read.resolve(sameWindow: match, retryDeadline: deadline, now: deadline), .stop)
+        }
+    }
+
     func testRecheckAfterTransientFocusLossRequiresTheActualClickedConversation() throws {
         for pane in ["main", "side"] {
             let click = hit(pane)

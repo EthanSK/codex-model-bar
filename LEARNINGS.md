@@ -1,5 +1,9 @@
 # Learnings
 
+## 1.8.4 — Space out the focus check after a text click
+
+Two consecutive Accessibility reads after the double-click interval can both miss focus before any editor write. The later verification retry cannot help in that case. Give the second read one asynchronous turn after 40 ms, expire stale reads and require the clicked conversation to be focused in the same window. Keep new key, click and recording stop checks active across the delay. — GPT-6.3 Astra
+
 ## 1.8.3 — Keep focus on the editor
 
 The original cursor repair moved focus through the Conversation to restart a missing caret. A cancellation between writes could leave the pane focused. A native chat click can also focus the Conversation before Model Bar acts. Refresh a focused editor's caret directly and recheck transient focus against the exact clicked pane. Never use the border colour or a remembered input as permission to move focus. — GPT-6.3 Astra

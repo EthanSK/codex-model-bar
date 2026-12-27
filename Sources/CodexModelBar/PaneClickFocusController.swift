@@ -443,7 +443,25 @@ final class PaneClickFocusController {
         return path.conversationIndex(matching: plan, window: window) == 0
     }
 
-    private func beginFocus(_ request: Request, plan: PaneClickFocus.Plan, window: AXUIElement, epoch: UInt) {
+    /// The whole chat can stay focused when both immediate AX reads hit the
+    /// same stall after the double-click wait. Space the second read out once.
+    /// A different window is a veto, never a reason to wait for it to change.
+    /// Found by Claude Opus 5.6. Fixed by GPT-6.3 Astra. — GPT-6.3 Astra
+    enum FocusRead: Equatable {
+        case ready, retry, proveConversation, stop
+
+        static let delay: TimeInterval = 0.04
+        static let budget: TimeInterval = 0.2
+
+        static func resolve(sameWindow: Bool?, retryDeadline: TimeInterval?, now: TimeInterval) -> Self {
+            if sameWindow == false { return .stop }
+            if let retryDeadline { return now < retryDeadline ? .proveConversation : .stop }
+            return sameWindow == true ? .ready : .retry
+        }
+    }
+
+    private func beginFocus(_ request: Request, plan: PaneClickFocus.Plan, window: AXUIElement, epoch: UInt,
+                            retryDeadline: TimeInterval? = nil) {
         guard isCurrent(request) else { return }
         if request.highlight {
             Log.selection?.record("request=\(request.revision) pane=\(plan.pane) check=\(selectionCheck?.state.rawValue ?? "closed") focus-attempt=\(ProcessInfo.processInfo.systemUptime)")
@@ -458,17 +476,29 @@ final class PaneClickFocusController {
         AX.enqueueAction { [weak self] in
             guard let self, self.isCurrent(request) else { return }
             let app = self.application(request.pid)
-            let initial: AXUIElement
-            if let current = self.focused(app), self.sameWindow(current, window) {
-                initial = current
-            } else if self.isCurrent(request), let current = self.focused(app),
-                      let fresh = self.path(current, pid: request.pid, focusedIn: app),
-                      CFEqual(fresh.window, window),
-                      Self.focusedConversation(fresh.proof, plan: plan, window: CFHash(window)) {
-                initial = current
-                Log.info("pane-focus phase=conversation-rechecked request=\(request.revision) pane=\(plan.pane)")
-            } else {
+            let observed = self.focused(app)
+            let owner: AXUIElement? = observed.flatMap { AX.attribute($0, kAXWindowAttribute) }
+            let now = ProcessInfo.processInfo.systemUptime
+            let action = FocusRead.resolve(sameWindow: owner.map { CFEqual($0, window) }, retryDeadline: retryDeadline, now: now)
+            if action == .retry {
+                guard self.isCurrent(request) else { return }
+                Log.info("pane-focus phase=focus-read-retry request=\(request.revision) pane=\(plan.pane)")
+                // Re-enter only the focus check. Do not restart selection timing or re-hit-test the pointer.
+                DispatchQueue.main.asyncAfter(deadline: .now() + FocusRead.delay) { [weak self] in
+                    self?.beginFocus(request, plan: plan, window: window, epoch: epoch, retryDeadline: now + FocusRead.budget)
+                }
+                return
+            }
+            guard action != .stop, let initial = observed, self.isCurrent(request) else {
                 self.traceSkip("focus-or-window-unavailable-after-wait", request: request); return
+            }
+            if action == .proveConversation {
+                guard let fresh = self.path(initial, pid: request.pid, focusedIn: app),
+                      CFEqual(fresh.window, window), self.isCurrent(request),
+                      Self.focusedConversation(fresh.proof, plan: plan, window: CFHash(window)) else {
+                    self.traceSkip("conversation-unproven-after-retry", request: request); return
+                }
+                Log.info("pane-focus phase=conversation-rechecked request=\(request.revision) pane=\(plan.pane)")
             }
             let role = AX.role(initial)
             if ["AXTextArea", "AXTextField", "AXComboBox"].contains(role) {

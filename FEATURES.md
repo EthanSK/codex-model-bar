@@ -26,7 +26,7 @@ Start with the row you are changing. Check every other row that shares its keybo
 
 ## Required interaction checks for input changes
 
-When the input already owns focus, confirm a chat click places the caret without first focusing the entire conversation. When the conversation takes focus during lookup, check that only its own proven editor receives focus. A different control, an unreadable target or a newer action must stop the attempt. Cover both panes and the single recovery within the existing verification window in `PaneClickGestureTests`.
+When the input already owns focus, confirm a chat click places the caret without first focusing the entire conversation. When the conversation takes focus during lookup, check that only its own proven editor receives focus. If focus or its window is temporarily unavailable after the selection wait, allow one delayed read and require fresh proof of the same focused conversation. A changed window, a different control, an unreadable target or a newer action must stop the attempt. Cover both panes, the read deadline and the single recovery within the existing verification window in `PaneClickGestureTests`.
 
 Check a short draft in both wide and narrow panes. Type past the first scrollable line, scroll to both ends and the middle, resize, then delete back to one line. The outline must stay on the outside of the visible composer throughout.
 
