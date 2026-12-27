@@ -37,7 +37,7 @@ For local agent installs, follow the canonical [temporary-staging rule](/Users/e
 
 For keyboard scrolling, install [Agentic Mouse](https://ethansk.github.io/agentic-mouse/). It handles the shortcut and its settings in every app, including Codex and Agent Flow.
 
-Clicking chat text focuses that pane's input, in the main or side chat. On the first click on message text, Model Bar lets the macOS double-click interval finish so it can recognise a selection before moving the caret. Click directly in the input to type or paste immediately. Blank space keeps its usual timing. Buttons, links and other editors keep their normal behaviour.
+Clicking chat text focuses that pane's input, in the main or side chat. If the input already has focus, Model Bar puts the cursor at the end without moving focus away. On the first click on message text, Model Bar lets the macOS double-click interval finish so it can recognise a selection before moving the caret. Click directly in the input to type or paste immediately. Blank space keeps its usual timing. Buttons, links and other editors keep their normal behaviour.
 
 Select text by dragging, double-clicking or triple-clicking. By default, you have one second from mouse release to click **Ask in side chat** before Model Bar focuses the composer and its outline follows. Clicking directly in the input still works immediately.
 

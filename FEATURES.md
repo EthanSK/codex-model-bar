@@ -26,6 +26,8 @@ Start with the row you are changing. Check every other row that shares its keybo
 
 ## Required interaction checks for input changes
 
+When the input already owns focus, confirm a chat click places the caret without first focusing the entire conversation. When the conversation takes focus during lookup, check that only its own proven editor receives focus. A different control, an unreadable target or a newer action must stop the attempt. Cover both panes and the single recovery within the existing verification window in `PaneClickGestureTests`.
+
 Check a short draft in both wide and narrow panes. Type past the first scrollable line, scroll to both ends and the middle, resize, then delete back to one line. The outline must stay on the outside of the visible composer throughout.
 
 1. Cover both panes starting with neither input focused. Include single, double and triple clicks, drag, a selected draft, a click on a control, a new key, a recording stop and a bar restart mid-session. Return to a split chat with neither editor focused. Highlight one pane while the other is the last paste destination. Check the outline before and after the focus delay, including typing in Flow, a replacement input, Pause and a click in a different pane.

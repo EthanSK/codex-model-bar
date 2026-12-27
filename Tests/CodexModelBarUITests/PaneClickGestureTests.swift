@@ -314,6 +314,65 @@ final class PaneClickGestureTests: XCTestCase {
         }
     }
 
+    func testWholeChatClickNeverDefocusesTheInputAndOnlyFollowsItsOwnConversation() {
+        typealias Action = PaneClickFocusController.ClickAction
+        // The old two-write reset could be interrupted with the entire pane focused.
+        XCTAssertEqual(Action.resolve(onInput: true, onConversation: false, unchanged: true, selection: 0), .placeCaret)
+        XCTAssertEqual(Action.resolve(onInput: true, onConversation: false, unchanged: false, selection: 0), .placeCaret)
+        XCTAssertEqual(Action.resolve(onInput: false, onConversation: true, unchanged: false, selection: 0), .focusInput)
+        XCTAssertEqual(Action.resolve(onInput: false, onConversation: false, unchanged: false, selection: 0), .skip)
+        XCTAssertEqual(Action.resolve(onInput: false, onConversation: false, unchanged: true, selection: 0), .focusInput)
+        for length: Int? in [1, nil] {
+            XCTAssertEqual(Action.resolve(onInput: true, onConversation: false, unchanged: true, selection: length), .skip)
+            XCTAssertEqual(Action.resolve(onInput: false, onConversation: true, unchanged: false, selection: length), .skip)
+        }
+    }
+
+    func testFailedClickCanOnlyRecoverInsideTheOriginalVerificationWindow() {
+        for remaining in [-0.01, 0, 0.025, 0.1, 0.15, 0.2] {
+            for allowed in [true, false] {
+                for onPane in [true, false] {
+                    let retry = PaneClickFocusController.shouldRecover(allowed: allowed, onConversation: onPane, remaining: remaining)
+                    XCTAssertEqual(retry, allowed && onPane && [0.025, 0.1].contains(remaining))
+                }
+            }
+        }
+    }
+
+    func testRecheckAfterTransientFocusLossRequiresTheActualClickedConversation() throws {
+        for pane in ["main", "side"] {
+            let click = hit(pane)
+            let plan = try XCTUnwrap(PaneClickFocus.plan(click: click, focus: click, point: request(1, at: 1, pane: pane).point))
+            var live = click
+            live.nodes.removeFirst()
+            live.nodes[0].isFocused = true
+            live.nodes[0].isEditable = false
+            func accepts(_ path: PaneClickFocus.Path, window: UInt = 7) -> Bool {
+                PaneClickFocusController.focusedConversation(path, plan: plan, window: window)
+            }
+            XCTAssertTrue(accepts(live))
+            XCTAssertFalse(accepts(live, window: 8))
+            for role in ["AXGroup", "AXButton", "AXLink", "AXTextArea", "AXDialog"] {
+                var nested = live
+                nested.nodes.insert(.init(role: role, isEditable: false, isFocused: true), at: 0)
+                XCTAssertFalse(accepts(nested))
+            }
+            var other = live
+            other.nodes[0].frame = plan.frame.offsetBy(dx: 1, dy: 0)
+            XCTAssertFalse(accepts(other))
+            other = live
+            other.nodes[1] = hit(pane == "main" ? "side" : "main").nodes[2]
+            XCTAssertFalse(accepts(other))
+            for flag: Bool? in [nil, false] {
+                other = live
+                other.nodes[0].isFocused = flag
+                XCTAssertFalse(accepts(other))
+            }
+            live.isStable = false
+            XCTAssertFalse(accepts(live))
+        }
+    }
+
     func testDeepComposerRecoveryRequiresTheSameNearestConversation() throws {
         for pane in ["main", "side"] {
             let click = hit(pane)
@@ -345,7 +404,7 @@ final class PaneClickGestureTests: XCTestCase {
         flow.receive(.recordingStarted)
         let plain = request(1, at: 4).admission(hit: hit("main", role: "AXGroup"), now: 4.6,
             doubleClickInterval: 0.5, stop: flow.stopRevision, active: true).request
-        XCTAssertFalse(plain.protectsSelection)
+        XCTAssertFalse(plain.highlight || plain.firstTextClick)
         XCTAssertNil(plain.interruption(revision: 2, keys: 12, flow: flow, pressed: false))
         XCTAssertNotNil(plain.interruption(revision: 2, keys: 12, flow: flow, pressed: true))
         flow.receive(.recordingStopped)

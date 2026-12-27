@@ -1,5 +1,9 @@
 # Learnings
 
+## 1.8.3 — Keep focus on the editor
+
+The original cursor repair moved focus through the Conversation to restart a missing caret. A cancellation between writes could leave the pane focused. A native chat click can also focus the Conversation before Model Bar acts. Refresh a focused editor's caret directly and recheck transient focus against the exact clicked pane. Never use the border colour or a remembered input as permission to move focus. — GPT-6.3 Astra
+
 ## 1.8.2 — A pane can have focus while its input has none
 
 The pane border identifies the conversation. A remembered composer inside it can have correct bounds and still miss a paste. Only a focused input gets the solid outline. When a bounded search misses the editor, verify live ancestry up to the exact clicked Conversation before using a paired editor. Cover both panes, missing roles, embedded content, Stop and the next mouse-down. Keep diagnostic reasons free of draft text. Never replay a paste. — GPT-6.3 Astra
