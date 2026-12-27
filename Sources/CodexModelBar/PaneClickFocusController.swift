@@ -101,8 +101,8 @@ final class PaneClickFocusController {
             if !shouldReturnFocus { return "keep-selected" }
             if current != revision { return "newer-click-or-app-event" }
             if count != keys && !(highlight && flow.typing && flowTyping) { return "newer-key" }
-            if protectsSelection && !flow.permitsHighlight(capturedStopRevision: flowStopRevision) { return "flow-state-changed-after-admission" }
-            if protectsSelection && pressed() { return "newer-mouse-press" }
+            if !appReturn && !flow.permitsHighlight(capturedStopRevision: flowStopRevision) { return "flow-state-changed-after-admission" }
+            if !appReturn && pressed() { return "newer-mouse-press" }
             if appReturn && pressed() { return "mouse-pressed-during-app-return" }
             return nil
         }
@@ -136,7 +136,7 @@ final class PaneClickFocusController {
         countdownRevision = nil
         onHighlightEnd?()
     }
-    private var lastCancelledSelection: UInt?
+    private var lastCancelledRequest: UInt?
     private var mouseDown: (point: CGPoint, timestamp: TimeInterval)?
     private var flow = PaneClickFocus.FlowActivity()
     private var flowEpoch: UInt { flow.epoch }
@@ -319,8 +319,8 @@ final class PaneClickFocusController {
                 reason = interrupted
             } else if NSWorkspace.shared.frontmostApplication?.processIdentifier != request.pid { reason = "foreground-changed" }
             else { reason = nil }
-            if let reason, request.protectsSelection, self.lastCancelledSelection != request.revision {
-                self.lastCancelledSelection = request.revision
+            if let reason, (request.protectsSelection || request.flowStopRevision != nil), self.lastCancelledRequest != request.revision {
+                self.lastCancelledRequest = request.revision
                 Log.selection?.record("request=\(request.revision) cancel=\(reason) typing=\(self.flow.typing) owner=\(owner ?? 0)")
                 Log.info("pane-focus phase=cancelled request=\(request.revision) reason=\(reason)")
             }
@@ -447,9 +447,13 @@ final class PaneClickFocusController {
             guard let conversation = self.freshConversation(initial: initial, request: request, plan: plan, window: window) else {
                 self.traceSkip("measured-conversation-unavailable-after-wait", request: request); return
             }
-            guard let input = self.findInput(conversation, frame: plan.frame), self.sameWindow(input, window),
-                  self.isCurrent(request), self.isFocused(initial, app: app), self.sameWindow(conversation, window) else {
-                self.traceSkip("pane-input-or-focus-changed-during-lookup", request: request); return
+            guard let input = self.findInput(conversation, frame: plan.frame)
+                    ?? self.confirmPairedInput(in: conversation, plan: plan, window: window, request: request) else {
+                self.traceSkip("pane-input-unavailable", request: request); return
+            }
+            guard self.sameWindow(input, window), self.sameWindow(conversation, window),
+                  self.isCurrent(request), self.isFocused(initial, app: app) else {
+                self.traceSkip("window-or-focus-changed-during-lookup", request: request); return
             }
             let target = Target(input: input, conversation: conversation, frame: plan.frame, window: window, pid: request.pid, pane: plan.pane)
             // During intervening Flow typing, only finish the selection in the
@@ -485,11 +489,14 @@ final class PaneClickFocusController {
     }
 
     private func traceSkip(_ reason: String, request: Request) {
-        if request.protectsSelection { Log.info("pane-focus phase=skipped request=\(request.revision) reason=\(reason)") }
+        if request.protectsSelection || request.flowStopRevision != nil { Log.info("pane-focus phase=skipped request=\(request.revision) reason=\(reason)") }
     }
 
     private func focusInput(_ target: Target, request: Request) {
-        guard sameWindow(target.input, target.window), isCurrent(request), setFocused(target.input) else { return }
+        guard sameWindow(target.input, target.window), isCurrent(request), setFocused(target.input) else {
+            traceSkip("input-focus-not-applied", request: request)
+            return
+        }
         verify(target.input, target: target, request: request) { [weak self] in
             guard let self else { return }
             let caret = self.placeCaret(target, request: request)
@@ -715,6 +722,32 @@ final class PaneClickFocusController {
             if AXUIElementIsAttributeSettable(node, name as CFString, &settable) == .success, settable.boolValue { return true }
         }
         return nil
+    }
+
+    /// A large transcript can exhaust the downward walk before it reaches the
+    /// text box. Prove the reverse path from the paired input in the same
+    /// window. Never focus a prediction from the blue outline. — GPT-6.3 Astra
+    private func confirmPairedInput(in region: AXUIElement, plan: PaneClickFocus.Plan,
+                                    window: AXUIElement, request: Request) -> AXUIElement? {
+        guard isCurrent(request), let cached = CodexUI.Cache.windowForLocated, CFEqual(cached, window),
+              let input = CodexUI.Cache.located.composer, sameWindow(input, window), isComposer(input),
+              let bounds = frame(input), PaneClickFocus.isInside(bounds, outer: plan.frame),
+              (AX.attribute(input, kAXEnabledAttribute) as Bool?) == true,
+              (AX.attribute(input, "AXHidden") as Bool?) != true, selectionLength(input) == 0,
+              let fresh = path(input, pid: request.pid), CFEqual(fresh.window, window),
+              let index = Self.confirmedAncestor(in: fresh.proof, plan: plan, window: CFHash(window)),
+              CFEqual(fresh.elements[index], region), isCurrent(request) else { return nil }
+        Log.info("pane-focus phase=confirmed-parent request=\(request.revision) pane=\(plan.pane)")
+        return input
+    }
+
+    static func confirmedAncestor(in path: PaneClickFocus.Path, plan: PaneClickFocus.Plan, window: UInt) -> Int? {
+        guard path.isStable, path.pane == plan.pane,
+              let index = path.conversationIndex(matching: plan, window: window),
+              index == path.nodes.firstIndex(where: \.isConversation),
+              !path.nodes[..<index].contains(where: { ["AXWebArea", "AXDialog", "AXSheet", ""].contains($0.role) })
+        else { return nil }
+        return index
     }
 
     private func findInput(_ region: AXUIElement, frame regionFrame: CGRect) -> AXUIElement? {

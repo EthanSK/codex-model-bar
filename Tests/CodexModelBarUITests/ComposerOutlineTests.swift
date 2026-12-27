@@ -113,6 +113,25 @@ final class ComposerOutlineTests: XCTestCase {
         XCTAssertFalse(ComposerOutline.animatesHeight(from: before, to: CGRect(x: 100, y: 250, width: 650, height: 150), sameInput: true, reduceMotion: false, style: ComposerOutlineStyle()))
     }
 
+    func testWholeChatPreviewIsDistinctFromVerifiedFocusOnTheSameInput() throws {
+        let view = ComposerOutlineView(style: ComposerOutlineStyle())
+        view.frame = CGRect(x: 0, y: 0, width: 740, height: 140)
+        let line = try XCTUnwrap(view.layer?.sublayers?.first as? CAShapeLayer)
+        for _ in 0..<30 {
+            view.isPreview = true
+            view.layoutSubtreeIfNeeded()
+            XCTAssertNotNil(line.lineDashPattern)
+            XCTAssertEqual(line.shadowOpacity, 0)
+            XCTAssertLessThan(line.opacity, 1)
+            view.isPreview = false
+            view.layoutSubtreeIfNeeded()
+            XCTAssertNil(line.lineDashPattern)
+            XCTAssertEqual(line.opacity, 1)
+            XCTAssertEqual(line.shadowOpacity, view.style.glows ? 1 : 0)
+            XCTAssertEqual(view.layer?.sublayers?.count, 1)
+        }
+    }
+
     func testNativeHeightAnimationKeepsTheFinalStrokeAndOnlyTwoAnimations() throws {
         let view = ComposerOutlineView(style: ComposerOutlineStyle())
         view.frame = CGRect(x: 0, y: 0, width: 740, height: 140)

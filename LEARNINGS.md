@@ -1,5 +1,9 @@
 # Learnings
 
+## 1.8.2 — A pane can have focus while its input has none
+
+The pane border identifies the conversation. A remembered composer inside it can have correct bounds and still miss a paste. Only a focused input gets the solid outline. When a bounded search misses the editor, verify live ancestry up to the exact clicked Conversation before using a paired editor. Cover both panes, missing roles, embedded content, Stop and the next mouse-down. Keep diagnostic reasons free of draft text. Never replay a paste. — GPT-6.3 Astra
+
 ## 1.8.1 — Composer height during internal scrolling
 
 In Codex 26.1218.51550 the multiline editor scrolls inside a frame whose limit depends on the viewport, zoom and line height. At the first scroll the text can already start above the layout body. Requiring complete containment then draws a moving text rectangle. Keep measuring the known body while the editor fits horizontally and overlaps it vertically. Use the existing paint inset. A captured CSS replay tests the layout transition separately from an installed Accessibility check. — GPT-6.3 Astra

@@ -144,6 +144,7 @@ final class ComposerOutline: NSObject {
                                           reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, style: style)
         composerBounds = composer
         panel.outlineView.style = style
+        panel.outlineView.isPreview = drawnSource != .focused
         let frame = CodexWindowTracker.cocoa(style.panelFrame(aroundComposer: composer))
         panel.follow(frame, animateHeight: animate)
         if !panel.isVisible { panel.orderFrontRegardless() }
@@ -450,6 +451,9 @@ final class ComposerOutlinePanel: NSPanel {
 final class ComposerOutlineView: NSView {
     var style: ComposerOutlineStyle { didSet { if style != oldValue { needsLayout = true } } }
     var outlineBounds: CGRect? { didSet { needsLayout = true } }
+    // Ethan saw a solid blue glow while the whole chat held focus. Keep a
+    // destination hint, but reserve the solid stroke for actual focus. — GPT-6.3 Astra
+    var isPreview = false { didSet { if isPreview != oldValue { needsLayout = true } } }
     private let line = CAShapeLayer()
     var displayedPath: CGPath? { line.presentation()?.path ?? line.path }
 
@@ -484,7 +488,9 @@ final class ComposerOutlineView: NSView {
         line.strokeColor = color
         line.shadowColor = color
         line.shadowRadius = ComposerOutlineStyle.glowRadius
-        line.shadowOpacity = style.glows ? 1 : 0
+        line.lineDashPattern = isPreview ? [6, 5] : nil
+        line.opacity = isPreview ? 0.55 : 1
+        line.shadowOpacity = style.glows && !isPreview ? 1 : 0
         CATransaction.commit()
     }
 

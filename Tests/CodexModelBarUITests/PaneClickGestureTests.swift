@@ -314,6 +314,44 @@ final class PaneClickGestureTests: XCTestCase {
         }
     }
 
+    func testDeepComposerRecoveryRequiresTheSameNearestConversation() throws {
+        for pane in ["main", "side"] {
+            let click = hit(pane)
+            let plan = try XCTUnwrap(PaneClickFocus.plan(click: click, focus: click,
+                point: request(1, at: 1, pane: pane).point))
+            var live = hit(pane, role: "AXTextArea")
+            live.nodes.insert(contentsOf: Array(repeating: .init(role: "AXGroup"), count: 12), at: 1)
+            func accepts(_ path: PaneClickFocus.Path, window: UInt = 7) -> Bool {
+                PaneClickFocusController.confirmedAncestor(in: path, plan: plan, window: window) != nil
+            }
+            XCTAssertTrue(accepts(live))
+            XCTAssertFalse(accepts(live, window: 8))
+            XCTAssertFalse(accepts(hit(pane == "main" ? "side" : "main")))
+            for role in ["AXWebArea", "AXDialog", "AXSheet", ""] {
+                var embedded = live
+                embedded.nodes.insert(.init(role: role), at: 1)
+                XCTAssertFalse(accepts(embedded))
+            }
+            var nested = live
+            nested.nodes.insert(.init(role: "AXGroup", isConversation: true), at: 1)
+            XCTAssertFalse(accepts(nested))
+            live.isStable = false
+            XCTAssertFalse(accepts(live))
+        }
+    }
+
+    func testWholePanePressCannotSurviveStopOrNewMouseInput() {
+        var flow = PaneClickFocus.FlowActivity()
+        flow.receive(.recordingStarted)
+        let plain = request(1, at: 4).admission(hit: hit("main", role: "AXGroup"), now: 4.6,
+            doubleClickInterval: 0.5, stop: flow.stopRevision, active: true).request
+        XCTAssertFalse(plain.protectsSelection)
+        XCTAssertNil(plain.interruption(revision: 2, keys: 12, flow: flow, pressed: false))
+        XCTAssertNotNil(plain.interruption(revision: 2, keys: 12, flow: flow, pressed: true))
+        flow.receive(.recordingStopped)
+        XCTAssertNotNil(plain.interruption(revision: 2, keys: 12, flow: flow, pressed: false))
+    }
+
     func testNewerInputAndStopRetireFirstTextPressWithoutReplayingKeys() {
         var flow = PaneClickFocus.FlowActivity()
         flow.receive(.recordingStarted)
