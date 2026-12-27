@@ -21,14 +21,15 @@ public enum PaneClickFocus {
         public private(set) var typing = false
         public private(set) var epoch: UInt = 0
         public private(set) var stopRevision: UInt = 0
+        public private(set) var startRevision: UInt = 0
         public var isActive: Bool { recording || typing }
 
         public init() {}
 
         public mutating func receive(_ event: Event) {
             switch event {
-            case .recordingStarted: recording = true
-            case .typingStarted: typing = true
+            case .recordingStarted: recording = true; startRevision &+= 1
+            case .typingStarted: typing = true; startRevision &+= 1
             case .recordingStopped: recording = false; stopRevision &+= 1
             case .typingStopped: typing = false; stopRevision &+= 1
             }
@@ -36,7 +37,7 @@ public enum PaneClickFocus {
         }
 
         public mutating func reset() {
-            recording = false; typing = false; epoch &+= 1; stopRevision &+= 1
+            recording = false; typing = false; epoch &+= 1; stopRevision &+= 1; startRevision &+= 1
         }
 
         public func permitsHighlight(capturedStopRevision: UInt?) -> Bool {
@@ -155,6 +156,15 @@ public enum PaneClickFocus {
         public let pane: String
         public let frame: CGRect
         public let usesFocusedConversation: Bool
+    }
+
+    /// At Agent Flow finish there is no click to borrow. Only the whole chat
+    /// itself can identify its pane. An outline estimate carries no authority.
+    public static func finishPlan(focus: Path) -> Plan? {
+        guard focus.isStable, focus.window != 0, let leaf = focus.nodes.first,
+              leaf.isConversation, leaf.role == "AXGroup", leaf.isFocused == true, leaf.isEditable == false,
+              let pane = focus.pane, let frame = leaf.frame, isInside(frame, outer: focus.windowFrame) else { return nil }
+        return Plan(pane: pane, frame: frame, usesFocusedConversation: true)
     }
 
     /// Buttons, links, drafts and unknown windows keep their own focus. Neither last-clicked pane nor learned rectangles count as proof. — GPT-6.1 Sol

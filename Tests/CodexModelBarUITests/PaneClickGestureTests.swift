@@ -21,6 +21,69 @@ final class PaneClickGestureTests: XCTestCase {
                 clickCount: count, dragPoints: drag, flowStopRevision: nil, pressedAt: time)
     }
 
+    func testPrimaryFinishRequiresCurrentWholeConversationInTheSamePane() throws {
+        for pane in ["main", "side"] {
+            var focus = hit(pane)
+            XCTAssertNil(PaneClickFocus.finishPlan(focus: focus))
+            focus.nodes.removeFirst()
+            focus.nodes[0].isEditable = false
+            focus.nodes[0].isFocused = true
+            let plan = try XCTUnwrap(PaneClickFocus.finishPlan(focus: focus))
+            XCTAssertEqual(plan.pane, pane)
+            let input = hit(pane, role: "AXTextArea")
+            XCTAssertEqual(PaneClickFocusController.confirmedAncestor(in: input, plan: plan, window: 7), 1)
+            XCTAssertNil(PaneClickFocusController.confirmedAncestor(in: input, plan: plan, window: 8))
+            XCTAssertNil(PaneClickFocusController.confirmedAncestor(in: hit(pane == "main" ? "side" : "main"), plan: plan, window: 7))
+            for change: (inout PaneClickFocus.Path) -> Void in [
+                { $0.isStable = false }, { $0.window = 0 }, { $0.nodes[0].isEditable = true },
+                { $0.nodes[0].isEditable = nil }, { $0.nodes[0].isFocused = false },
+                { $0.nodes[0].isConversation = false }, { $0.nodes[0].role = "AXTextArea" },
+                { $0.nodes[0].frame = nil }, { $0.nodes.removeLast() }
+            ] {
+                var bad = focus
+                change(&bad)
+                XCTAssertNil(PaneClickFocus.finishPlan(focus: bad))
+            }
+        }
+    }
+
+    func testPrimaryFinishDoesNotReplayASelectionOrSurviveNewerInput() throws {
+        typealias Finish = PaneClickFocusController.PrimaryFinish
+        var flow = PaneClickFocus.FlowActivity()
+        flow.receive(.recordingStarted)
+        let old = flow.stopRevision
+        var note = Notification(name: .init("com.ethansk.agentflow.primaryFinishing.v1"),
+                                userInfo: ["version": 1, "providerPid": 55, "uptime": 3.0, "keys": 12, "presses": 9])
+        func read(_ providers: [pid_t] = [55], last: Double = 2, now: Double = 3.01) -> Finish? {
+            Finish(note, providers: providers, last: last, now: now, startRevision: flow.startRevision)
+        }
+        let fresh = try XCTUnwrap(read())
+        XCTAssertNil(read([]))
+        XCTAssertNil(read([55, 56]))
+        XCTAssertNil(read([56]))
+        XCTAssertNil(read(last: 3))
+        XCTAssertNil(read(now: 2.99))
+        XCTAssertNil(read(now: 4))
+        note.userInfo?["keys"] = -1
+        XCTAssertNil(read())
+        note.userInfo = nil
+        XCTAssertNil(read())
+        flow.receive(.recordingStopped)
+        XCTAssertFalse(flow.permitsHighlight(capturedStopRevision: old))
+        XCTAssertTrue(fresh.current(now: 3.1, presses: 9, flow: flow))
+        XCTAssertFalse(fresh.current(now: 3.1, presses: 10, flow: flow))
+        XCTAssertFalse(fresh.current(now: 4, presses: 9, flow: flow))
+        var r = request(1, at: 3)
+        r.finish = fresh
+        XCTAssertNil(r.interruption(revision: 2, keys: fresh.keys, flow: flow, pressed: false))
+        XCTAssertNotNil(r.interruption(revision: 2, keys: 13, flow: flow, pressed: false))
+        XCTAssertNotNil(r.interruption(revision: 3, keys: 12, flow: flow, pressed: false))
+        XCTAssertNotNil(r.interruption(revision: 2, keys: 12, flow: flow, pressed: true))
+        flow.receive(.typingStarted)
+        flow.receive(.typingStopped)
+        XCTAssertFalse(fresh.current(now: 3.1, presses: 9, flow: flow))
+    }
+
     // Real release spacing from the two triple-clicks, with synthetic press lengths and AX costs.
     // Count eligible writes at the production admission/cancellation boundary, without touching the desktop. — GPT-6.3 Astra
     func testNeitherInputFocusedOnlyFinalReleaseMayFocusItsPane() throws {

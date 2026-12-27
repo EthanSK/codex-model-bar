@@ -1,5 +1,9 @@
 # Learnings
 
+## 1.8.6 — Stop can retire a selection before focus returns
+
+A selection timer may still be pending when capture ends. Keep retiring it. A normal finish can independently check the current Conversation after Agent Flow seals the selection. An outline, old pointer location or remembered editor cannot establish the target. — GPT-6.3 Astra
+
 ## 1.8.5 — Keep focus sampling separate from write verification
 
 An observed side-chat recheck took 233 ms including queue time. The 200 ms check for a completed write can expire before a delayed read even returns. Share the existing 750 ms Accessibility sample deadline across missing reads and the ancestor walk, keep the final stability check and use the proven focused region directly. An explicit window change still stops the click. — GPT-6.3 Astra

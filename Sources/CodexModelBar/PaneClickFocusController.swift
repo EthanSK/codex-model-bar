@@ -49,6 +49,41 @@ final class PaneClickFocusController {
         }
     }
 
+    /// A normal Stop or submit in the typing box is a new intent, never
+    /// permission to replay the old selection timer. The sender owns no target.
+    struct PrimaryFinish {
+        static let name = "com.ethansk.agentflow.primaryFinishing.v1"
+        let sent: TimeInterval
+        let keys: UInt32
+        let presses: UInt32
+        let startRevision: UInt
+
+        init?(_ note: Notification, providers: [pid_t], last: TimeInterval, now: TimeInterval, startRevision: UInt) {
+            guard note.name.rawValue == Self.name, let info = note.userInfo,
+                  info["version"] as? Int == 1, providers.count == 1,
+                  info["providerPid"] as? Int == Int(providers[0]),
+                  let sent = info["uptime"] as? Double, sent > last, sent <= now, now - sent < FocusRead.budget,
+                  let k = info["keys"] as? Int, let keys = UInt32(exactly: k),
+                  let p = info["presses"] as? Int, let presses = UInt32(exactly: p) else { return nil }
+            self.sent = sent
+            self.keys = keys
+            self.presses = presses
+            self.startRevision = startRevision
+        }
+
+        func current(now: TimeInterval, presses: UInt32, flow: PaneClickFocus.FlowActivity) -> Bool {
+            now >= sent && now - sent < FocusRead.budget && self.presses == presses
+                && startRevision == flow.startRevision && !flow.typing
+        }
+    }
+
+    private var lastFinish: TimeInterval = 0
+    private static var pressCount: UInt32 {
+        [CGEventType.leftMouseDown, .rightMouseDown, .otherMouseDown].reduce(UInt32(0)) {
+            $0 &+ CGEventSource.counterForEventType(.combinedSessionState, eventType: $1)
+        }
+    }
+
     struct Request {
         let revision: UInt
         let keys: UInt32
@@ -60,6 +95,7 @@ final class PaneClickFocusController {
         let pressedAt: TimeInterval
         var releasedAt: TimeInterval?
         var selection: PaneClickFocus.SelectionReturn = .initial
+        var finish: PrimaryFinish?
         var firstTextClick = false
         var appReturn = false // The old helper's app-return current() also vetoed a pending or held mouse press at every restore boundary, through the final write and verification (inspector.py 845–847); a press can begin before its monitor callback advances `revision`. Audit PF3. — Claude Opus 5.5
         var highlight: Bool { PaneClickFocus.isHighlight(clickCount: clickCount, dragPoints: dragPoints) }
@@ -312,6 +348,10 @@ final class PaneClickFocusController {
             let flowTyping = self.selectionCheck?.allowsTyping(owner: owner, scheduling: scheduling,
                                                                stableRead: sampled == count) == true
             if !self.isEnabled { reason = "turned-off" }
+            else if let finish = request.finish,
+                    !finish.current(now: ProcessInfo.processInfo.systemUptime, presses: Self.pressCount, flow: self.flow) {
+                reason = "finish-superseded"
+            }
             else if let interrupted = request.interruption(revision: self.revision, keys: count, flow: self.flow,
                                                            pressed: self.mouseDown != nil || NSEvent.pressedMouseButtons != 0,
                                                            flowTyping: flowTyping) {
@@ -545,7 +585,7 @@ final class PaneClickFocusController {
             // or retarget an old click over another editor. — GPT-6.3 Astra
             if request.highlight, Self.keyCount != request.keys {
                 guard CFEqual(initial, conversation),
-                      self.selectionLength(input) == 0 || (AX.attribute(input, kAXNumberOfCharactersAttribute) as Int?) == 0,
+                      self.unselected(input),
                       self.isFocused(conversation, app: app) else {
                     self.traceSkip("typing-target-changed-or-selected", request: request); return
                 }
@@ -736,6 +776,58 @@ final class PaneClickFocusController {
         }
     }
 
+    /// Keep the normal delay for “Ask in side chat”. When the selection is
+    /// sealed, give the actual focused Conversation one immediate editor-only
+    /// write. No retry, caret move, app activation, paste or simulated key.
+    private func primaryFinishing(_ note: Notification) {
+        let providers = NSRunningApplication.runningApplications(withBundleIdentifier: AppInfo.agentFlowBundleID)
+        guard let finish = PrimaryFinish(note, providers: providers.map(\.processIdentifier), last: lastFinish,
+                                         now: ProcessInfo.processInfo.systemUptime, startRevision: flow.startRevision) else { return }
+        lastFinish = finish.sent
+        guard isEnabled, ownsCodexFocus, selectionReturn.delay != nil,
+              let front = NSWorkspace.shared.frontmostApplication, front.bundleIdentifier == AppInfo.codexBundleID,
+              finish.keys == Self.keyCount, finish.presses == Self.pressCount,
+              mouseDown == nil, NSEvent.pressedMouseButtons == 0 else { return }
+        revision &+= 1
+        let request = Request(revision: revision, keys: finish.keys, pid: front.processIdentifier,
+                              point: .zero, clickCount: 1, dragPoints: 0, flowStopRevision: nil,
+                              pressedAt: finish.sent, finish: finish)
+        Log.info("pane-focus phase=primary-finish request=\(request.revision)")
+        AX.enqueueAction { [weak self] in
+            guard let self, self.isCurrent(request) else { return }
+            let app = self.application(request.pid)
+            guard AX.keyboardOwnerPID() == request.pid, let region = self.focused(app),
+                  self.isConversation(region),
+                  let observed = self.path(region, pid: request.pid, focusedIn: app, started: finish.sent),
+                  let plan = PaneClickFocus.finishPlan(focus: observed.proof), self.isCurrent(request) else {
+                self.traceSkip("finish-no-focused-conversation", request: request); return
+            }
+            let window = observed.window
+            guard let input = self.confirmPairedInput(in: region, plan: plan, window: window, request: request)
+                    ?? self.findInput(region, frame: plan.frame),
+                  self.isCurrent(request), self.sameWindow(input, window),
+                  let parent = self.conversation(around: input, frame: plan.frame), CFEqual(region, parent),
+                  (AX.attribute(input, kAXEnabledAttribute) as Bool?) == true,
+                  (AX.attribute(input, "AXHidden") as Bool?) != true,
+                  self.unselected(input), self.sameWindow(region, window),
+                  let active: AXUIElement = AX.attribute(app, kAXFocusedWindowAttribute), CFEqual(window, active),
+                  AX.keyboardOwnerPID() == request.pid, self.isFocused(region, app: app) else {
+                self.traceSkip("finish-unproven-or-changed-input", request: request); return
+            }
+            let target = Target(input: input, conversation: region, frame: plan.frame, window: window,
+                                pid: request.pid, pane: plan.pane)
+            guard self.focusComposer(target, request: request) else { return }
+            self.verify(target: target, request: request) {
+                Log.info("pane-focus phase=focused request=\(request.revision) pane=\(plan.pane) verified=true source=primary-finish")
+            }
+        }
+    }
+
+    private func unselected(_ input: AXUIElement) -> Bool {
+        if let length = selectionLength(input) { return length == 0 }
+        return (AX.attribute(input, kAXNumberOfCharactersAttribute) as Int?) == 0
+    }
+
     private func flowChanged(_ notification: Notification) {
         let name = notification.name.rawValue
         if notification.object as? String == "agent-flow-browser-playback" { return } // Same native broadcast tag as Agent Flow; playback ending must not release microphone capture protection.
@@ -747,6 +839,9 @@ final class PaneClickFocusController {
             selectionCheck = check
             Log.selection?.record("request=\(revision) flow=\(check.state.rawValue)")
             if check.state == .paused || check.state == .stopping { revision &+= 1 }
+            return
+        case PrimaryFinish.name:
+            primaryFinishing(notification)
             return
         case Self.capturedName:
             if Capture.eligible(flow), capture?.matches(notification.userInfo) == true { capture?.confirmed = true }
@@ -994,7 +1089,7 @@ final class PaneClickFocusController {
     private static var keyCount: UInt32 { CGEventSource.counterForEventType(.combinedSessionState, eventType: .keyDown) }
     private static let capturedName = "com.ethansk.agentflow.selectionCaptured"
     private static let flowNames = [FlowSelectionCheck.resultName, FlowSelectionCheck.pausedName,
-                                    capturedName, "com.ethansk.voiceink.typingBoxKeyboardReturnOn", "com.ethansk.voiceink.typingBoxKeyboardReturnOff",
+                                    PrimaryFinish.name, capturedName, "com.ethansk.voiceink.typingBoxKeyboardReturnOn", "com.ethansk.voiceink.typingBoxKeyboardReturnOff",
                                     "com.ethansk.voiceink.recordingStarted", "com.ethansk.voiceink.recordingStopped",
                                     "com.ethansk.voiceink.recordingCaptureStarted.v1", "com.ethansk.voiceink.recordingCaptureStopped.v1",
                                     "com.ethansk.voiceink.recordingStoppedPreservingPlayback"]
