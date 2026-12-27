@@ -71,6 +71,13 @@ final class PaneClickFocusController {
             self.startRevision = startRevision
         }
 
+        /// System-wide AX can return cannotComplete while the foreground app
+        /// exposes its focused Conversation. A different owner always vetoes.
+        /// Found and fixed by GPT-6.3 Astra.
+        static func permitsOwner(_ owner: pid_t?, codex: pid_t, frontmost: Bool?) -> Bool {
+            frontmost == true && (owner == nil || owner == codex)
+        }
+
         func current(now: TimeInterval, presses: UInt32, flow: PaneClickFocus.FlowActivity) -> Bool {
             now >= sent && now - sent < FocusRead.budget && self.presses == presses
                 && startRevision == flow.startRevision && !flow.typing
@@ -796,8 +803,13 @@ final class PaneClickFocusController {
         AX.enqueueAction { [weak self] in
             guard let self, self.isCurrent(request) else { return }
             let app = self.application(request.pid)
-            guard AX.keyboardOwnerPID() == request.pid, let region = self.focused(app),
-                  self.isConversation(region),
+            guard self.finishOwner(app, pid: request.pid), let region = self.focused(app) else {
+                self.traceSkip("finish-owner-or-focus-unavailable", request: request); return
+            }
+            if self.isComposer(region) {
+                self.traceSkip("finish-already-in-input", request: request); return
+            }
+            guard self.isConversation(region),
                   let observed = self.path(region, pid: request.pid, focusedIn: app, started: finish.sent),
                   let plan = PaneClickFocus.finishPlan(focus: observed.proof), self.isCurrent(request) else {
                 self.traceSkip("finish-no-focused-conversation", request: request); return
@@ -811,7 +823,8 @@ final class PaneClickFocusController {
                   (AX.attribute(input, "AXHidden") as Bool?) != true,
                   self.unselected(input), self.sameWindow(region, window),
                   let active: AXUIElement = AX.attribute(app, kAXFocusedWindowAttribute), CFEqual(window, active),
-                  AX.keyboardOwnerPID() == request.pid, self.isFocused(region, app: app) else {
+                  self.finishOwner(app, pid: request.pid), self.isFocused(region, app: app),
+                  AX.isFocused(region) else {
                 self.traceSkip("finish-unproven-or-changed-input", request: request); return
             }
             let target = Target(input: input, conversation: region, frame: plan.frame, window: window,
@@ -821,6 +834,11 @@ final class PaneClickFocusController {
                 Log.info("pane-focus phase=focused request=\(request.revision) pane=\(plan.pane) verified=true source=primary-finish")
             }
         }
+    }
+
+    private func finishOwner(_ app: AXUIElement, pid: pid_t) -> Bool {
+        PrimaryFinish.permitsOwner(AX.keyboardOwnerPID(), codex: pid,
+                                   frontmost: AX.attribute(app, kAXFrontmostAttribute))
     }
 
     private func unselected(_ input: AXUIElement) -> Bool {

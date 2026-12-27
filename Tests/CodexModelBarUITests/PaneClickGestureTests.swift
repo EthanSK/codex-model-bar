@@ -21,6 +21,17 @@ final class PaneClickGestureTests: XCTestCase {
                 clickCount: count, dragPoints: drag, flowStopRevision: nil, pressedAt: time)
     }
 
+    func testPrimaryFinishAllowsUnavailableSystemLookupOnlyWithForegroundCodexProof() {
+        typealias Finish = PaneClickFocusController.PrimaryFinish
+        XCTAssertTrue(Finish.permitsOwner(nil, codex: 42, frontmost: true))
+        XCTAssertTrue(Finish.permitsOwner(42, codex: 42, frontmost: true))
+        XCTAssertFalse(Finish.permitsOwner(55, codex: 42, frontmost: true))
+        for owner: pid_t? in [nil, 42, 55] {
+            XCTAssertFalse(Finish.permitsOwner(owner, codex: 42, frontmost: nil))
+            XCTAssertFalse(Finish.permitsOwner(owner, codex: 42, frontmost: false))
+        }
+    }
+
     func testPrimaryFinishRequiresCurrentWholeConversationInTheSamePane() throws {
         for pane in ["main", "side"] {
             var focus = hit(pane)
