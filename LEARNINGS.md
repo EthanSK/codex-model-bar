@@ -1,5 +1,9 @@
 # Learnings
 
+## 1.8.9 — Check where the focus read stopped
+
+The initial click sample can fail before the selection delay or its later recheck ever runs. A separate Stop check can spend nearly its entire budget walking above the focused Conversation. Record these stages separately. Preserve the original hit and timing when retrying a click. For Stop, the first pane marker is sufficient once the window is known. Only retry that same region and window before any editor write. A dotted preview still cannot identify keyboard focus. — GPT-6.3 Astra
+
 ## 1.8.7 — Distinguish missing system focus from another keyboard owner
 
 The system-wide focused element and application both returned AX error -25204 while the frontmost Codex application returned a focused Conversation. Recheck the app, its focused window and that exact focused region immediately before the write. Reject any other reported owner. Keep this exception local to the finish signal. — GPT-6.3 Astra

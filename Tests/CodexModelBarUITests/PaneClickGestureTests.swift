@@ -21,6 +21,99 @@ final class PaneClickGestureTests: XCTestCase {
                 clickCount: count, dragPoints: drag, flowStopRevision: nil, pressedAt: time)
     }
 
+    func testMissingInitialReadRetriesOnceWithoutMovingTheDeadlineOrAcceptingAControl() {
+        typealias Initial = PaneClickFocusController.InitialRead
+        var attempt = Initial()
+        var reads = 0
+        func sample(_ value: Bool?, now: Double, current: Bool = true) -> Bool? {
+            attempt.sample(started: 10, now: { now }, retryIfCurrent: { current }) {
+                reads += 1
+                return reads.isMultiple(of: 2) ? true : value
+            }
+        }
+        XCTAssertEqual(sample(nil, now: 10.32), true)
+        XCTAssertEqual(reads, 2)
+        XCTAssertTrue(attempt.retried)
+        XCTAssertNil(sample(nil, now: 10.4))
+        XCTAssertEqual(reads, 3)
+        for (value, now, current) in [(Bool?.some(false), 10.32, true), (nil, 10.32, false), (nil, 10.75, true)] {
+            attempt = Initial()
+            reads = 0
+            XCTAssertEqual(sample(value, now: now, current: current), value)
+            XCTAssertEqual(reads, 1)
+            XCTAssertFalse(attempt.retried)
+        }
+        var time = 10.32
+        let late: Bool? = attempt.sample(started: 10, now: { time }, retryIfCurrent: { true }) {
+            if time == 10.32 { time = 10.5; return nil }
+            time = 10.76
+            return true
+        }
+        XCTAssertNil(late)
+    }
+
+    func testInitialRetryStillNeedsTheClickedConversationInBothPanes() throws {
+        for pane in ["main", "side"] {
+            let click = hit(pane)
+            let gesture = request(2, at: 1, pane: pane)
+            var live = click
+            live.nodes.removeFirst()
+            live.nodes[0].isEditable = false
+            live.nodes[0].isFocused = true
+            var initial = PaneClickFocusController.InitialRead()
+            var samples: [PaneClickFocus.Path?] = [nil, live]
+            let focus = try XCTUnwrap(initial.sample(started: 1, now: { 1.32 }, retryIfCurrent: { true }) {
+                samples.removeFirst()
+            })
+            let plan = try XCTUnwrap(PaneClickFocus.plan(click: click, focus: focus, point: gesture.point, highlight: true))
+            XCTAssertTrue(PaneClickFocusController.focusedConversation(focus, plan: plan, window: click.window))
+            XCTAssertFalse(PaneClickFocusController.focusedConversation(focus, plan: plan, window: 8))
+            live.nodes[0].isFocused = false
+            XCTAssertFalse(PaneClickFocusController.focusedConversation(live, plan: plan, window: click.window))
+            let admitted = gesture.admission(hit: click, now: 1.32, doubleClickInterval: 0.4, stop: 0, active: true)
+            var flow = PaneClickFocus.FlowActivity()
+            flow.receive(.recordingStopped)
+            XCTAssertNotNil(admitted.request.interruption(revision: gesture.revision, keys: gesture.keys, flow: flow, pressed: false))
+        }
+    }
+
+    func testPrimaryFinishRetriesOnlyAnExhaustedSampleAndKeepsTheOriginalGuards() throws {
+        typealias Finish = PaneClickFocusController.PrimaryFinish
+        let note = Notification(name: .init(Finish.name),
+                                userInfo: ["version": 1, "providerPid": 55, "uptime": 3.0, "keys": 12, "presses": 9])
+        var flow = PaneClickFocus.FlowActivity()
+        flow.receive(.recordingStarted)
+        let original = try XCTUnwrap(Finish(note, providers: [55], last: 2, now: 3.01, startRevision: flow.startRevision))
+        XCTAssertNil(Finish(note, providers: [55], last: 2, now: 3.75, startRevision: flow.startRevision))
+        XCTAssertNil(original.retryAfterTimeout(now: 3.124, incomplete: true))
+        XCTAssertNil(original.retryAfterTimeout(now: 3.744, incomplete: false))
+        let lookupTimeout = try XCTUnwrap(original.retryAfterTimeout(now: 3.92, incomplete: false))
+        XCTAssertEqual(lookupTimeout.deadline, 4.5)
+        XCTAssertNil(lookupTimeout.retryAfterTimeout(now: 4.51, incomplete: false))
+        XCTAssertNil(original.retryAfterTimeout(now: 4.5, incomplete: true))
+        flow.receive(.recordingStopped)
+        for time in [3.744, 3.75, 3.83] {
+            let retry = try XCTUnwrap(original.retryAfterTimeout(now: time, incomplete: true))
+            XCTAssertEqual(retry.sent, 3)
+            XCTAssertEqual(retry.provider, 55)
+            XCTAssertFalse(original.current(now: 4.1, presses: 9, flow: flow))
+            XCTAssertTrue(retry.current(now: 4.1, presses: 9, flow: flow))
+            XCTAssertFalse(retry.current(now: retry.deadline, presses: 9, flow: flow))
+            XCTAssertFalse(retry.current(now: 4.5, presses: 9, flow: flow))
+            XCTAssertFalse(retry.current(now: 4.1, presses: 10, flow: flow))
+            XCTAssertNil(retry.retryAfterTimeout(now: 4.49, incomplete: true))
+            var pending = request(1, at: 3)
+            pending.finish = retry
+            XCTAssertNotNil(pending.interruption(revision: 2, keys: 13, flow: flow, pressed: false))
+            XCTAssertNotNil(pending.interruption(revision: 3, keys: 12, flow: flow, pressed: false))
+            var replaced = flow
+            replaced.receive(.recordingStarted)
+            XCTAssertFalse(retry.current(now: 4.1, presses: 9, flow: replaced))
+            replaced.reset()
+            XCTAssertFalse(retry.current(now: 4.1, presses: 9, flow: replaced))
+        }
+    }
+
     func testPrimaryFinishAllowsUnavailableSystemLookupOnlyWithForegroundCodexProof() {
         typealias Finish = PaneClickFocusController.PrimaryFinish
         XCTAssertTrue(Finish.permitsOwner(nil, codex: 42, frontmost: true))

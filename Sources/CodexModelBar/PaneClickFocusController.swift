@@ -54,6 +54,10 @@ final class PaneClickFocusController {
     struct PrimaryFinish {
         static let name = "com.ethansk.agentflow.primaryFinishing.v1"
         let sent: TimeInterval
+        let provider: pid_t
+        private(set) var retryStarted: TimeInterval?
+        var sampleStart: TimeInterval { retryStarted ?? sent }
+        var deadline: TimeInterval { sampleStart + FocusRead.budget }
         let keys: UInt32
         let presses: UInt32
         let startRevision: UInt
@@ -66,6 +70,7 @@ final class PaneClickFocusController {
                   let k = info["keys"] as? Int, let keys = UInt32(exactly: k),
                   let p = info["presses"] as? Int, let presses = UInt32(exactly: p) else { return nil }
             self.sent = sent
+            self.provider = providers[0]
             self.keys = keys
             self.presses = presses
             self.startRevision = startRevision
@@ -79,8 +84,20 @@ final class PaneClickFocusController {
         }
 
         func current(now: TimeInterval, presses: UInt32, flow: PaneClickFocus.FlowActivity) -> Bool {
-            now >= sent && now - sent < FocusRead.budget && self.presses == presses
+            now >= sampleStart && now < deadline && self.presses == presses
                 && startRevision == flow.startRevision && !flow.typing
+        }
+
+        /// A slow Conversation walk can use up the whole Stop check. Allow
+        /// one more read, anchored to that same Stop, never a second write.
+        /// A partial last AX call can fail just before the deadline.
+        /// Found by GPT-6.3 Astra and Claude Opus 5.6. Fixed by GPT-6.3 Astra. — GPT-6.3 Astra
+        func retryAfterTimeout(now: TimeInterval, incomplete: Bool) -> Self? {
+            guard retryStarted == nil, now < deadline + FocusRead.budget,
+                  now >= deadline || (incomplete && deadline - now <= FocusRead.attributeLimit) else { return nil }
+            var retry = self
+            retry.retryStarted = min(now, deadline)
+            return retry
         }
     }
 
@@ -103,6 +120,7 @@ final class PaneClickFocusController {
         var releasedAt: TimeInterval?
         var selection: PaneClickFocus.SelectionReturn = .initial
         var finish: PrimaryFinish?
+        var retriedConversation: AXUIElement?
         var firstTextClick = false
         var appReturn = false // The old helper's app-return current() also vetoed a pending or held mouse press at every restore boundary, through the final write and verification (inspector.py 845–847); a press can begin before its monitor callback advances `revision`. Audit PF3. — Claude Opus 5.5
         var highlight: Bool { PaneClickFocus.isHighlight(clickCount: clickCount, dragPoints: dragPoints) }
@@ -375,27 +393,63 @@ final class PaneClickFocusController {
         return Thread.isMainThread ? check() : DispatchQueue.main.sync(execute: check)
     }
 
+    /// A missing first read leaves “the whole chat” outlined before the later
+    /// focus check even runs. Spend one retry across both samples, keeping
+    /// the original hit, deadline and gesture. Never retry a negative answer.
+    /// Found by GPT-6.3 Astra and Claude Opus 5.6. Fixed by GPT-6.3 Astra. — GPT-6.3 Astra
+    struct InitialRead {
+        private(set) var retried = false
+
+        mutating func sample<T>(started: TimeInterval, now: () -> TimeInterval,
+                                retryIfCurrent: () -> Bool, read: () -> T?) -> T? {
+            if let value = read() { return value }
+            let deadline = started + FocusRead.budget
+            guard !retried, now() < deadline, retryIfCurrent(), now() < deadline else { return nil }
+            retried = true
+            let value = read()
+            return now() < deadline ? value : nil
+        }
+    }
+
     private func readClick(_ request: Request, attempt: Int) {
         guard isCurrent(request) else { return }
         guard AX.isTrusted else { traceSkip("accessibility-unavailable", request: request); return }
+        let stop = flow.stopRevision
         AX.enqueueAction { [weak self] in
             guard let self, self.isCurrent(request) else { return }
             let app = self.application(request.pid)
+            var initial = InitialRead()
+            let uptime = { ProcessInfo.processInfo.systemUptime }
+            func canRetry(_ stage: String) -> Bool {
+                var pending = request
+                pending.flowStopRevision = stop
+                guard self.isCurrent(pending) else { return false }
+                Log.info("pane-focus phase=initial-read-retry request=\(request.revision) stage=\(stage)")
+                return true
+            }
             let clickStarted = ProcessInfo.processInfo.systemUptime // Each sample's 0.75 s budget includes its own hit test or focus lookup (inspector.py 209–231).
             let hit = self.hitTest(request.point)
-            let clicked = hit.flatMap { self.path($0, pid: request.pid, started: clickStarted) }
-            if attempt < 3 && (hit == nil || clicked?.proof.needsHitRetest == true) {
+            let clicked = hit.flatMap { node in
+                initial.sample(started: clickStarted, now: uptime, retryIfCurrent: { canRetry("hit-path") }) {
+                    self.path(node, pid: request.pid, started: clickStarted)
+                }
+            }
+            if !initial.retried, attempt < 3 && (hit == nil || clicked?.proof.needsHitRetest == true) {
                 // A native empty layer can retain an old frame, so window-size equality must not decide whether to re-read it. Keep the same three-retest limit and the old nil/window-sized settle; other neutral containers re-read without added padding. Pane proof below stays strict. Found by Claude Fable 5.2. Fixed by GPT-6.1 Sol.
                 let delay = hit == nil || clicked?.proof.isCoarseHit == true ? 0.04 : 0
                 Log.info("pane-focus phase=hit-retest request=\(request.revision) attempt=\(attempt + 1) delay-ms=\(Int(delay * 1000))")
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.readClick(request, attempt: attempt + 1) }
                 return
             }
-            let focusStarted = ProcessInfo.processInfo.systemUptime
-            guard let clicked, let focused: AXUIElement = self.read(app, kAXFocusedUIElementAttribute, until: focusStarted + FocusRead.budget),
-                  let focus = self.path(focused, pid: request.pid, focusedIn: app, started: focusStarted) else {
-                self.traceSkip("initial-ax-read-unavailable", request: request); return
+            guard let clicked else { self.traceSkip("initial-hit-unavailable", request: request); return }
+            let focusStarted = uptime()
+            var focused: AXUIElement?
+            let sample = initial.sample(started: focusStarted, now: uptime, retryIfCurrent: { canRetry("focus") }) { () -> ReadPath? in
+                if focused == nil { focused = self.read(app, kAXFocusedUIElementAttribute, until: focusStarted + FocusRead.budget) }
+                guard let focused else { return nil }
+                return self.path(focused, pid: request.pid, focusedIn: app, started: focusStarted)
             }
+            guard let focus = sample else { self.traceSkip("initial-focus-unavailable", request: request); return }
             guard focus.proof.isStable, CFEqual(clicked.window, focus.window) else { // The focus sample's own final recheck replaces the separate same-focus read here.
                 self.traceSkip("initial-focus-unusable-or-window-changed", request: request); return
             }
@@ -411,7 +465,17 @@ final class PaneClickFocusController {
                         running: running, interval: NSEvent.doubleClickInterval)
             }
             let now = ProcessInfo.processInfo.systemUptime
-            let (admitted, until) = request.admission(hit: clicked.proof, now: now, doubleClickInterval: baseline.interval,
+            var checked = request
+            if initial.retried {
+                guard baseline.stop == stop, self.isCurrent(request),
+                      Self.focusedConversation(focus.proof, plan: plan, window: CFHash(clicked.window)),
+                      let index = clicked.proof.nodes.firstIndex(where: \.isConversation),
+                      CFEqual(clicked.elements[index], focus.elements[0]) else {
+                    self.traceSkip("initial-retry-target-changed-or-unproven", request: request); return
+                }
+                checked.retriedConversation = focus.elements[0]
+            }
+            let (admitted, until) = checked.admission(hit: clicked.proof, now: now, doubleClickInterval: baseline.interval,
                                                       stop: baseline.stop, active: baseline.active, flowRunning: baseline.running)
             let delayMS = Int(((until - now) * 1000).rounded())
             let editor = focus.proof.nodes.first?.isEditable.map { String($0) } ?? "unknown"
@@ -502,6 +566,7 @@ final class PaneClickFocusController {
         // budget for all reads together, independent of the 200 ms write check.
         // Found and fixed by GPT-6.3 Astra.
         static let budget: TimeInterval = 0.75
+        static let attributeLimit: TimeInterval = 0.04
         static let maximumRetries = 3
 
         static func resolve(sameWindow: Bool?, retryDeadline: TimeInterval?, now: TimeInterval,
@@ -556,9 +621,10 @@ final class PaneClickFocusController {
                 self.traceSkip("focus-or-window-unavailable-after-wait cause=" + reason, request: request); return
             }
             let conversation: AXUIElement
-            if action == .proveConversation {
-                guard let retryDeadline,
-                      let fresh = self.path(initial, pid: request.pid, focusedIn: app, started: retryDeadline - FocusRead.budget),
+            if action == .proveConversation || request.retriedConversation != nil {
+                let started = retryDeadline.map { $0 - FocusRead.budget } ?? now
+                guard request.retriedConversation.map({ CFEqual($0, initial) }) != false,
+                      let fresh = self.path(initial, pid: request.pid, focusedIn: app, started: started),
                       CFEqual(fresh.window, window), self.isCurrent(request),
                       Self.focusedConversation(fresh.proof, plan: plan, window: CFHash(window)) else {
                     self.traceSkip("conversation-unproven-after-retry", request: request); return
@@ -590,11 +656,11 @@ final class PaneClickFocusController {
             // During intervening Flow typing, only finish the selection in the
             // still-focused Conversation. Never reset an already focused input
             // or retarget an old click over another editor. — GPT-6.3 Astra
-            if request.highlight, Self.keyCount != request.keys {
+            if request.retriedConversation != nil || (request.highlight && Self.keyCount != request.keys) {
                 guard CFEqual(initial, conversation),
                       self.unselected(input),
                       self.isFocused(conversation, app: app) else {
-                    self.traceSkip("typing-target-changed-or-selected", request: request); return
+                    self.traceSkip("target-changed-or-selected", request: request); return
                 }
             }
             // The empty composer can lack a selected range while the pane holds focus.
@@ -800,8 +866,12 @@ final class PaneClickFocusController {
                               point: .zero, clickCount: 1, dragPoints: 0, flowStopRevision: nil,
                               pressedAt: finish.sent, finish: finish)
         Log.info("pane-focus phase=primary-finish request=\(request.revision)")
+        readPrimaryFinish(request)
+    }
+
+    private func readPrimaryFinish(_ request: Request, expected: (region: AXUIElement, window: AXUIElement)? = nil) {
         AX.enqueueAction { [weak self] in
-            guard let self, self.isCurrent(request) else { return }
+            guard let self, let finish = request.finish, self.isCurrent(request) else { return }
             let app = self.application(request.pid)
             guard self.finishOwner(app, pid: request.pid), let region = self.focused(app) else {
                 self.traceSkip("finish-owner-or-focus-unavailable", request: request); return
@@ -809,15 +879,46 @@ final class PaneClickFocusController {
             if self.isComposer(region) {
                 self.traceSkip("finish-already-in-input", request: request); return
             }
-            guard self.isConversation(region),
-                  let observed = self.path(region, pid: request.pid, focusedIn: app, started: finish.sent),
-                  let plan = PaneClickFocus.finishPlan(focus: observed.proof), self.isCurrent(request) else {
-                self.traceSkip("finish-no-focused-conversation", request: request); return
+            guard self.isConversation(region) else {
+                self.traceSkip("finish-not-conversation", request: request); return
             }
+            if let expected {
+                guard CFEqual(expected.region, region), self.sameWindow(region, expected.window),
+                      NSRunningApplication.runningApplications(withBundleIdentifier: AppInfo.agentFlowBundleID)
+                        .map(\.processIdentifier) == [finish.provider] else {
+                    self.traceSkip("finish-retry-target-changed", request: request); return
+                }
+            }
+            let firstWindow: AXUIElement? = self.read(region, kAXWindowAttribute, until: finish.deadline)
+            let observed = self.path(region, pid: request.pid, focusedIn: app, started: finish.sampleStart,
+                                     stopAtPane: true, knownWindow: firstWindow)
+            let plan = observed.flatMap { PaneClickFocus.finishPlan(focus: $0.proof) }
+            func retryIfTimedOut() -> Bool {
+                let now = ProcessInfo.processInfo.systemUptime
+                guard let retry = finish.retryAfterTimeout(now: now, incomplete: plan == nil),
+                      observed?.proof.isStable != false, observed?.proof.nodes.first?.isFocused != false,
+                      let window = observed?.window ?? firstWindow else { return false }
+                var pending = request
+                pending.finish = retry
+                guard self.isCurrent(pending), self.isFocused(region, app: app),
+                      self.sameWindow(region, window) else {
+                    self.traceSkip("finish-retry-cancelled", request: request); return true
+                }
+                Log.info("pane-focus phase=finish-read-retry request=\(request.revision) elapsed-ms=\(Int((now - finish.sent) * 1000))")
+                self.readPrimaryFinish(pending, expected: (region, window))
+                return true
+            }
+            if retryIfTimedOut() { return }
+            guard let observed, let plan, expected.map({ CFEqual($0.window, observed.window) }) != false else {
+                let elapsed = ProcessInfo.processInfo.systemUptime - finish.sent
+                self.traceSkip("finish-unproven-conversation elapsed-ms=\(Int(elapsed * 1000))", request: request); return
+            }
+            guard self.isCurrent(request) else { return }
             let window = observed.window
-            guard let input = self.confirmPairedInput(in: region, plan: plan, window: window, request: request)
-                    ?? self.findInput(region, frame: plan.frame),
-                  self.isCurrent(request), self.sameWindow(input, window),
+            let candidate = self.confirmPairedInput(in: region, plan: plan, window: window, request: request)
+                ?? self.findInput(region, frame: plan.frame, until: finish.deadline)
+            if retryIfTimedOut() { return }
+            guard let input = candidate, self.isCurrent(request), self.sameWindow(input, window),
                   let parent = self.conversation(around: input, frame: plan.frame), CFEqual(region, parent),
                   (AX.attribute(input, kAXEnabledAttribute) as Bool?) == true,
                   (AX.attribute(input, "AXHidden") as Bool?) != true,
@@ -901,11 +1002,12 @@ final class PaneClickFocusController {
 
     /// The old helper's bounded ancestor sample (inspector.py AXReader.sample 208–300). Every read shares the 0.75 s budget through `read`. A cycle makes the path unusable. A spent budget, missing parent or the 48-node limit leaves a partial path, which stays usable because its window is known (pane_model.py usable_path 71–76). With `focusedIn` it is the focus sample: only its leaf gets editable evidence, and the app's focus is rechecked in the reserved last 100 ms. `freshConversation` deliberately ignores `isStable`, because the click already proved that Conversation. — Claude Opus 5.5
     private func path(_ element: AXUIElement, pid: pid_t, focusedIn app: AXUIElement? = nil,
-                      started: TimeInterval = ProcessInfo.processInfo.systemUptime) -> ReadPath? {
+                      started: TimeInterval = ProcessInfo.processInfo.systemUptime, stopAtPane: Bool = false,
+                      knownWindow: AXUIElement? = nil) -> ReadPath? {
         var owner: pid_t = 0
         guard AXUIElementGetPid(element, &owner) == .success, owner == pid else { return nil }
         let deadline = started + FocusRead.budget
-        var window: AXUIElement? = read(element, kAXWindowAttribute, until: deadline) // AXWindow first, as the old reader (inspector.py 244–249); a window hit has none, so the role check below is read only then.
+        var window: AXUIElement? = knownWindow ?? read(element, kAXWindowAttribute, until: deadline) // AXWindow first, as the old reader (inspector.py 244–249); a window hit has none, so the role check below is read only then.
             ?? (read(element, kAXRoleAttribute, until: deadline) == kAXWindowRole as String ? element : nil)
         var windowFrame = window.flatMap { frame($0, until: deadline) }
         var elements: [AXUIElement] = [], evidence: [PaneClickFocus.Node] = []
@@ -926,6 +1028,9 @@ final class PaneClickFocusController {
                                                isConversation: conversation, isMainContent: classes.contains("@container/app-shell-main-content"),
                                                isEditable: editable,
                                                isFocused: app != nil && elements.count == 1 ? read(node, kAXFocusedAttribute, until: deadline) : nil)) // The old reader needs the leaf's own focus proof before a coarse hit may borrow its Conversation. — GPT-6.1 Sol
+            // Stop needs only the first pane marker above the focused Conversation.
+            // Keep time for verifying the editor. Found and fixed by GPT-6.3 Astra.
+            if stopAtPane, windowFrame != nil, sawConversation, PaneClickFocus.Path.pane(in: evidence) != nil { break }
             if role == kAXWindowRole as String {
                 if window == nil { window = node; windowFrame = frame(node, until: deadline) } // An unreadable leaf AXWindow may still be recovered from its actual window ancestor, as in the original reader. — GPT-6.1 Sol
                 break
@@ -933,8 +1038,8 @@ final class PaneClickFocusController {
             next = read(node, kAXParentAttribute, until: deadline)
         }
         if let app { // The focus recheck keeps its reserved 100 ms even after the walk spent its budget (inspector.py 209–213, 289–296).
-            let check: AXUIElement? = read(app, kAXFocusedUIElementAttribute, until: deadline + 0.1)
-            isStable = isStable && check.map { CFEqual($0, element) } == true
+            guard let check: AXUIElement = read(app, kAXFocusedUIElementAttribute, until: deadline + 0.1) else { return nil }
+            isStable = isStable && CFEqual(check, element)
         }
         guard let window, let windowFrame else { return nil }
         return ReadPath(elements: elements, window: window,
@@ -945,7 +1050,7 @@ final class PaneClickFocusController {
     private func read<T>(_ node: AXUIElement, _ name: String, until deadline: TimeInterval) -> T? {
         let remaining = deadline - ProcessInfo.processInfo.systemUptime
         guard remaining > 0 else { return nil }
-        AXUIElementSetMessagingTimeout(node, Float(min(0.04, remaining)))
+        AXUIElementSetMessagingTimeout(node, Float(min(FocusRead.attributeLimit, remaining)))
         return AX.attribute(node, name)
     }
 
@@ -956,7 +1061,7 @@ final class PaneClickFocusController {
         for name in [kAXSelectedTextAttribute, kAXValueAttribute] {
             let remaining = deadline - ProcessInfo.processInfo.systemUptime
             guard remaining > 0 else { break }
-            AXUIElementSetMessagingTimeout(node, Float(min(0.04, max(0.001, remaining))))
+            AXUIElementSetMessagingTimeout(node, Float(min(FocusRead.attributeLimit, max(0.001, remaining))))
             var settable = DarwinBoolean(false)
             if AXUIElementIsAttributeSettable(node, name as CFString, &settable) == .success, settable.boolValue { return true }
         }
@@ -973,7 +1078,8 @@ final class PaneClickFocusController {
               let bounds = frame(input), PaneClickFocus.isInside(bounds, outer: plan.frame),
               (AX.attribute(input, kAXEnabledAttribute) as Bool?) == true,
               (AX.attribute(input, "AXHidden") as Bool?) != true, selectionLength(input) == 0,
-              let fresh = path(input, pid: request.pid), CFEqual(fresh.window, window),
+              let fresh = path(input, pid: request.pid, started: request.finish?.sampleStart ?? ProcessInfo.processInfo.systemUptime),
+              CFEqual(fresh.window, window),
               let index = Self.confirmedAncestor(in: fresh.proof, plan: plan, window: CFHash(window)),
               CFEqual(fresh.elements[index], region), isCurrent(request) else { return nil }
         Log.info("pane-focus phase=confirmed-parent request=\(request.revision) pane=\(plan.pane)")
@@ -989,9 +1095,10 @@ final class PaneClickFocusController {
         return index
     }
 
-    private func findInput(_ region: AXUIElement, frame regionFrame: CGRect) -> AXUIElement? {
+    private func findInput(_ region: AXUIElement, frame regionFrame: CGRect, until limit: TimeInterval = .infinity) -> AXUIElement? {
         AXUIElementSetMessagingTimeout(region, 0.06)
-        let deadline = ProcessInfo.processInfo.systemUptime + 0.5
+        let deadline = min(limit, ProcessInfo.processInfo.systemUptime + 0.5)
+        guard ProcessInfo.processInfo.systemUptime < deadline else { return nil }
         var stack = AX.children(region).map { ($0, 1) }, count = 0
         while let (node, depth) = stack.popLast(), count < 400, ProcessInfo.processInfo.systemUptime < deadline {
             count += 1
