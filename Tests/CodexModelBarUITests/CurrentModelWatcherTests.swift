@@ -3,6 +3,35 @@ import XCTest
 import CodexModelBarCore
 
 final class CurrentModelWatcherTests: XCTestCase {
+    func testQueuedClickCannotFlashTheGlobalDefaultDuringARead() {
+        let complete = CurrentSelection(modelID: "astra", effort: "xhigh", speedIconVisible: false,
+                                        savedSpeed: .standard, speedButtonLayout: .inlineIcon)
+        let interrupted = CurrentSelection(modelID: "astra", effort: "xhigh", speedIconVisible: false, savedSpeed: .standard)
+        let plain = CurrentSelection(modelID: "astra", effort: "xhigh", speedIconVisible: false,
+                                     savedSpeed: .standard, speedButtonLayout: .plain)
+        let delivered = expectation(description: "Next complete reading delivered")
+        var reads = 0
+        var reported: [CurrentSelection] = []
+        let watcher = CurrentModelWatcher(readSelection: { _, _, _ in
+            reads += 1
+            if reads == 1 { return (complete, nil) }
+            if reads == 2 {
+                AX.enqueueAction {} // An inert click takes priority on the serial AX queue.
+                return (interrupted, nil)
+            }
+            return (plain, nil)
+        }, isTrusted: { true }, observesFocus: false)
+        let models = [CodexModel(id: "astra", displayName: "Astra")]
+        watcher.onChange = { selection, _ in
+            reported.append(selection)
+            if selection == plain { delivered.fulfill() }
+        }
+        watcher.update(pid: 101, models: models)
+        wait(for: [delivered], timeout: 2)
+        watcher.update(pid: nil, models: models)
+        XCTAssertEqual(reported, [complete, plain])
+    }
+
     func testFocusChangeDiscardsSlowOldReadAndCoalescesRefreshes() {
         let started = expectation(description: "Old read started")
         let delivered = expectation(description: "New context delivered")

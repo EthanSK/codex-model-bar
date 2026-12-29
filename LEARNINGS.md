@@ -1,5 +1,9 @@
 # Learnings
 
+## 1.8.11 — Drop an interrupted reading
+
+The composer cache returns the previous button when a queued action interrupts a scan. The button can have a readable title but no fresh layout. Check the queue before leaving the serial read so the action cannot clear the signal first. The next normal sample supplies the display without an extra poll.
+
 ## 1.8.10 — Distinguish chat speed from the saved default
 
 Codex 26.1218 exposed the same three text children and no image on both Standard and Fast. On its closed 28 pt composer button, the name began 9 pt from the edge without a bolt and 27 pt with one. The 14 pt icon and 4 pt gap move the text even when the SVG is hidden. Check the label insets, since effort and animation change the button width. Keep this passive estimate separate from Voice verification and the native cycle command. The same slot can also hold Ultrafast or the experimental Daybreak indicator.

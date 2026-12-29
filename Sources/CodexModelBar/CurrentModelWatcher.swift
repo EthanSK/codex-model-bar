@@ -182,11 +182,15 @@ final class CurrentModelWatcher {
                     selection = nil
                 }
             }
+            // A click can arrive mid-scan. The cache then returns its old button
+            // without layout evidence. Don't flash the global speed in that gap.
+            // Sample on the serial AX queue before the pending action can start.
+            let interrupted = AX.hasQueuedAction
             DispatchQueue.main.async {
                 self.inFlight = false
                 let retry = self.forcePending || self.revision != requestRevision
                 self.forcePending = false
-                if self.revision == requestRevision, self.pid == pid, !self.suspended {
+                if !interrupted, self.revision == requestRevision, self.pid == pid, !self.suspended {
                     // Codex briefly removes its composer while a picker/chat renders.
                     // Allow a short gap without flashing the slider back to zero.
                     if let selection, selection.modelID != nil {
