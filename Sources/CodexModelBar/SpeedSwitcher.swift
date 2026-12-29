@@ -46,10 +46,10 @@ final class SpeedSwitcher {
     }
 
     /// Resolves the speed to show from the watcher's model-button read; nil when no button was read.
-    func observe(iconVisible: Bool?, offered: [ResponseSpeed], saved: ResponseSpeed?) -> ResponseSpeed? {
-        let observed = iconVisible.map { speedMemory.displayedSpeed(iconVisible: $0, offered: offered, saved: saved) }
+    func observe(iconVisible: Bool?, offered: [ResponseSpeed], saved: ResponseSpeed?, layout: SpeedButtonLayout? = nil) -> ResponseSpeed? {
+        let observed = iconVisible.map { speedMemory.displayedSpeed(iconVisible: $0, offered: offered, saved: saved, layout: layout) }
         if observed != observedSpeed {
-            Log.info("speed-display icon=\(iconVisible.map(String.init) ?? "unread") offered=[\(offered.map(\.rawValue).joined(separator: ","))] saved=\(saved?.rawValue ?? "unknown") remembered=\(speedMemory.speed?.rawValue ?? "unknown") shows=\(observed?.rawValue ?? "none")") // Changes only; lets a live check confirm the passive read without Computer Use.
+            Log.info("speed-display icon=\(iconVisible.map(String.init) ?? "unread") layout=\(layout?.rawValue ?? "unknown") offered=[\(offered.map(\.rawValue).joined(separator: ","))] saved=\(saved?.rawValue ?? "unknown") remembered=\(speedMemory.speed?.rawValue ?? "unknown") shows=\(observed?.rawValue ?? "none")") // Changes only. No chat text or title.
         }
         observedSpeed = observed
         return observed

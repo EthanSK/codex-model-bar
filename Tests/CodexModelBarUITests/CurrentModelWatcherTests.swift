@@ -62,13 +62,16 @@ final class CurrentModelWatcherTests: XCTestCase {
     func testSavedFastPublishesEvenWhenItsSvgIsHiddenFromAccessibility() {
         let values: [CurrentSelection] = [
             .init(modelID: "sol", effort: "high", speedIconVisible: false, savedSpeed: .standard),
+            .init(modelID: "sol", effort: "high", speedIconVisible: false, savedSpeed: .standard, speedButtonLayout: .inlineIcon),
+            .init(modelID: "sol", effort: "high", speedIconVisible: false, savedSpeed: .standard, speedButtonLayout: .plain),
+            .init(modelID: "sol", effort: "high", speedIconVisible: false, savedSpeed: .standard),
             .init(modelID: "sol", effort: "high", speedIconVisible: false, savedSpeed: .fast),
             .init(modelID: "sol", effort: "high", speedIconVisible: true, savedSpeed: .ultrafast),
         ]
         var index = 0
         var reported: [CurrentSelection] = []
-        let delivered = expectation(description: "All three observed speeds")
-        delivered.expectedFulfillmentCount = 3
+        let delivered = expectation(description: "Layout-only and saved-speed changes")
+        delivered.expectedFulfillmentCount = values.count
         let models = [CodexModel(id: "sol", displayName: "Sol")]
         let watcher = CurrentModelWatcher(readSelection: { _, _, _ in
             defer { index += 1 }

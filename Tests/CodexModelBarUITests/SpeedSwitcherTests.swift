@@ -5,6 +5,15 @@ import XCTest
 import CodexModelBarCore
 
 final class SpeedSwitcherTests: XCTestCase {
+    func testSameModelAndDefaultFollowTheFocusedChatsClosedButton() {
+        let switcher = SpeedSwitcher()
+        for _ in 0..<3 {
+            XCTAssertEqual(switcher.observe(iconVisible: false, offered: [.fast], saved: .standard, layout: .inlineIcon), .fast)
+            XCTAssertEqual(switcher.observe(iconVisible: false, offered: [.fast], saved: .standard, layout: .plain), .standard)
+        }
+        XCTAssertNil(switcher.observe(iconVisible: nil, offered: [.fast], saved: .standard, layout: .inlineIcon))
+    }
+
     private let shortcut = CodexShortcuts.Shortcut(keyCode: 41, flags: [.maskControl, .maskShift], isArrow: false)
 
     @MainActor

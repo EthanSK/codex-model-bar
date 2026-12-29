@@ -43,6 +43,29 @@ public enum ResponseSpeed: String, CaseIterable, Codable, Sendable {
     }
 }
 
+/// Passive display evidence only. Codex 26.1218 hides the Fast bolt from
+/// Accessibility but still lays out a 14 pt icon and 4 pt gap before the name.
+public enum SpeedButtonLayout: String, Sendable {
+    case plain, inlineIcon
+
+    public init?(button: CGRect, firstLabel: CGRect, lastLabel: CGRect) {
+        guard !button.isEmpty, !firstLabel.isEmpty, !lastLabel.isEmpty,
+              button.contains(firstLabel), button.contains(lastLabel),
+              firstLabel.minX <= lastLabel.minX else { return nil }
+        // The measured 28 pt composer button has 9 pt padding at either end.
+        // Scale with the control, never with the length of the model name.
+        let scale = button.height / 28
+        let padding: CGFloat = 9
+        let iconAndGap: CGFloat = 14 + 4
+        let leading = (firstLabel.minX - button.minX) / scale
+        let trailing = (button.maxX - lastLabel.maxX) / scale
+        guard abs(trailing - padding) <= 2, abs(firstLabel.midY - lastLabel.midY) <= 2 * scale else { return nil }
+        if abs(leading - padding) <= 2 { self = .plain }
+        else if abs(leading - padding - iconAndGap) <= 2 { self = .inlineIcon }
+        else { return nil } // Unknown layout or a partial transition.
+    }
+}
+
 /// Best-effort speed inferred from commands the bar posted, each starting from the speed the toolbar last showed; shared by its buttons and wheel.
 public struct ResponseSpeedMemory {
     public var speed: ResponseSpeed? // Nil only when no valid saved estimate exists; the existing unknown-speed Ultrafast assumption still applies.
@@ -79,16 +102,20 @@ public struct ResponseSpeedMemory {
         speed = speed == toggled ? .standard : toggled // From unknown, retain the posted tier so a second Standard click can undo it if the assumption was wrong.
     }
 
-    /// The speed to show for a chat from Codex's model-button icon, the model's offered tiers and Codex's saved speed choice.
-    ///
-    /// Codex (desktop 26.1027) draws one 14 pt icon in the model button only while Fast or Ultrafast is on, and current versions hide Fast
-    /// from Accessibility, so absence alone cannot distinguish Fast from Standard. Both bolts expose identical Accessibility data, so only a model offering both tiers (GPT-6.1 Sol,
-    /// GPT-6 Astra) needs this estimate to choose between them. Ethan asked for best-effort detection on 2026-10-31 (Claude session 4901285c); this passive read of the already-located button replaces the "never read speed from the UI" rule only for display, never to verify a sent command.
-    public func displayedSpeed(iconVisible: Bool, offered: [ResponseSpeed], saved: ResponseSpeed?) -> ResponseSpeed {
-        // Codex 26.1103 hides Fast's SVG from Accessibility (`aria-hidden`),
-        // so no exposed image is no longer proof of Standard. Its saved Fast
-        // choice is the available observation; retain Standard otherwise.
-        guard iconVisible else { return saved == .fast && (offered.isEmpty || offered.contains(.fast)) ? .fast : .standard }
+    /// Ethan's speed indicator follows the focused composer. The saved speed
+    /// belongs to new chats. Never use this estimate to verify a command.
+    public func displayedSpeed(iconVisible: Bool, offered: [ResponseSpeed], saved: ResponseSpeed?,
+                               layout: SpeedButtonLayout? = nil) -> ResponseSpeed {
+        if !iconVisible {
+            if layout == .plain { return .standard }
+            if layout == .inlineIcon, offered.contains(.fast) {
+                // Fast is aria-hidden. Both tiers occupy the same space. On
+                // dual-tier models retain a saved Ultrafast hint, but don't
+                // upgrade a hidden bolt from stale toolbar memory alone.
+                return saved == .ultrafast && offered.contains(.ultrafast) ? .ultrafast : .fast
+            }
+            return saved == .fast && (offered.isEmpty || offered.contains(.fast)) ? .fast : .standard
+        }
         if offered.count == 1, let only = offered.first { return only } // Most models offer only Fast, so the icon alone identifies it.
         for estimate in [saved, speed] { // Codex's saved choice comes first: it also records a `/ultrafast` Ethan types in Codex, which the bar's own memory missed and showed as Fast (2026-11-03, Claude session 719981e1).
             if let estimate, estimate != .standard, offered.isEmpty || offered.contains(estimate) { return estimate }

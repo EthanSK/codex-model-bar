@@ -1,5 +1,9 @@
 # Learnings
 
+## 1.8.10 — Distinguish chat speed from the saved default
+
+Codex 26.1218 exposed the same three text children and no image on both Standard and Fast. On its closed 28 pt composer button, the name began 9 pt from the edge without a bolt and 27 pt with one. The 14 pt icon and 4 pt gap move the text even when the SVG is hidden. Check the label insets, since effort and animation change the button width. Keep this passive estimate separate from Voice verification and the native cycle command. The same slot can also hold Ultrafast or the experimental Daybreak indicator.
+
 ## 1.8.9 — Check where the focus read stopped
 
 The initial click sample can fail before the selection delay or its later recheck ever runs. A separate Stop check can spend nearly its entire budget walking above the focused Conversation. Record these stages separately. Preserve the original hit and timing when retrying a click. For Stop, the first pane marker is sufficient once the window is known. Only retry that same region and window before any editor write. A dotted preview still cannot identify keyboard focus. — GPT-6.3 Astra

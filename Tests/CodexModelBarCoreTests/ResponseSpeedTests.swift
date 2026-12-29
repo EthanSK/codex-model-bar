@@ -2,6 +2,53 @@ import XCTest
 @testable import CodexModelBarCore
 
 final class ResponseSpeedTests: XCTestCase {
+    func testClosedAstraButtonOverridesTheOtherChatsDefaultInBothDirections() {
+        // Actual Codex 26.1218 AX samples. Extra High has the same title and no
+        // image child in both states. High and Max have different text widths.
+        let samples: [(CGFloat, CGFloat, CGFloat, CGFloat, ResponseSpeed)] = [
+            (172, 9, 100, 63, .standard), (190, 27, 118, 63, .fast),
+            (188, 27, 116, 63, .fast), (155, 27, 117, 29, .fast), (152, 27, 117, 26, .fast)
+        ]
+        var memory = ResponseSpeedMemory()
+        memory.speed = .ultrafast
+        for (width, name, effort, textWidth, expected) in samples {
+            for scale: CGFloat in [0.8, 1, 1.5, 2] {
+                func frame(_ x: CGFloat, _ width: CGFloat, _ height: CGFloat) -> CGRect {
+                    CGRect(x: -600 + x * scale, y: 40 + (28 - height) * scale / 2, width: width * scale, height: height * scale)
+                }
+                let layout = SpeedButtonLayout(button: frame(0, width, 28), firstLabel: frame(name, 87, 15),
+                                               lastLabel: frame(effort, textWidth, 15))
+                XCTAssertEqual(layout, expected == .standard ? .plain : .inlineIcon)
+                for saved in [nil, ResponseSpeed.fast, .standard, .ultrafast] {
+                    XCTAssertEqual(memory.displayedSpeed(iconVisible: false, offered: [.fast], saved: saved, layout: layout), expected)
+                }
+            }
+        }
+    }
+
+    func testUnknownOrMovingLayoutIsNotEvidenceOfASpeed() {
+        let button = CGRect(x: 0, y: 0, width: 190, height: 28)
+        let name = CGRect(x: 27, y: 7, width: 87, height: 15)
+        let effort = CGRect(x: 118, y: 7, width: 63, height: 15)
+        for (first, last) in [(name.offsetBy(dx: -10, dy: 0), effort), (name, effort.offsetBy(dx: -12, dy: 0)),
+                              (name, effort.offsetBy(dx: 0, dy: 5)), (.zero, effort), (name, .zero), (effort, name)] {
+            XCTAssertNil(SpeedButtonLayout(button: button, firstLabel: first, lastLabel: last))
+        }
+        let memory = ResponseSpeedMemory()
+        XCTAssertEqual(memory.displayedSpeed(iconVisible: true, offered: [.fast], saved: .standard, layout: .plain), .fast)
+        XCTAssertEqual(memory.displayedSpeed(iconVisible: false, offered: [], saved: .standard, layout: .inlineIcon), .standard)
+        XCTAssertEqual(memory.displayedSpeed(iconVisible: false, offered: [.fast, .ultrafast], saved: .ultrafast, layout: .inlineIcon), .ultrafast)
+    }
+
+    func testHiddenSolBoltDoesNotReviveRememberedUltrafast() {
+        let layout = SpeedButtonLayout(button: CGRect(x: 0, y: 0, width: 162, height: 28),
+                                       firstLabel: CGRect(x: 27, y: 7, width: 74, height: 15),
+                                       lastLabel: CGRect(x: 104, y: 7, width: 49, height: 15))
+        var memory = ResponseSpeedMemory()
+        memory.speed = .ultrafast
+        XCTAssertEqual(memory.displayedSpeed(iconVisible: false, offered: [.fast, .ultrafast], saved: .standard, layout: layout), .fast)
+    }
+
     func testSavedSpeedSurvivesNewMemoryInstancesAndStaysOneSmallFile() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

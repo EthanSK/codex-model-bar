@@ -240,7 +240,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         let offered = allModels.first { $0.id == reading.selection.modelID }?.speedTiers ?? []
         bar.view.setCurrentSpeed(reading.selection.verifiedVoiceSpeed ??
             speedSwitcher.observe(iconVisible: reading.selection.speedIconVisible, offered: offered,
-                                  saved: reading.selection.savedSpeed))
+                                  saved: reading.selection.savedSpeed, layout: reading.selection.speedButtonLayout))
     }
 
     /// The bar that reports an action: the clicked bar, or the focused window's for Agentic Mouse URLs.

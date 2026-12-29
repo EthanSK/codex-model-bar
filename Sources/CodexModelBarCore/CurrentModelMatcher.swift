@@ -3,17 +3,19 @@ import Foundation
 public struct CurrentSelection: Equatable, Sendable {
     public let modelID: String?
     public let effort: String?
-    /// Whether Codex's model button shows its Fast/Ultrafast icon; nil when the button was not read.
+    /// Whether Accessibility exposes an image. Voice uses this exact observation.
     public let speedIconVisible: Bool?
+    public let speedButtonLayout: SpeedButtonLayout?
     /// Codex's last saved speed choice (`service_tier` in its config); tells Fast from Ultrafast when the icon cannot. Nil when unreadable.
     public let savedSpeed: ResponseSpeed?
     public let verifiedVoiceSpeed: ResponseSpeed?
 
     public init(modelID: String?, effort: String?, speedIconVisible: Bool? = nil, savedSpeed: ResponseSpeed? = nil,
-                verifiedVoiceSpeed: ResponseSpeed? = nil) {
+                verifiedVoiceSpeed: ResponseSpeed? = nil, speedButtonLayout: SpeedButtonLayout? = nil) {
         self.modelID = modelID
         self.effort = effort
         self.speedIconVisible = speedIconVisible
+        self.speedButtonLayout = speedButtonLayout
         self.savedSpeed = savedSpeed
         self.verifiedVoiceSpeed = verifiedVoiceSpeed
     }

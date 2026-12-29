@@ -161,7 +161,8 @@ final class CurrentModelWatcher {
                                                         yieldsToActions: true) // Toolbar and Agentic Mouse actions must not wait behind this background walk.
                     let read = CurrentModelMatcher.selection(
                         forButtonTitle: located.modelButton.map(AX.title) ?? "", among: models)
-                    let speedIcon = located.modelButton.map(CodexUI.showsSpeedIcon)
+                    let indicator = located.modelButton.map { CodexUI.speedIndicator($0, measureLayout: read.modelID != nil) }
+                    let speedIcon = indicator?.image
                     let verifiedSpeed: ResponseSpeed? = voiceReadback.flatMap { verified in
                         guard speedIcon != nil, speedIcon == verified.model.speedIconVisible,
                               read.modelID == verified.model.modelID,
@@ -176,7 +177,7 @@ final class CurrentModelWatcher {
                     }
                     selection = CurrentSelection(modelID: read.modelID, effort: read.effort,
                                                  speedIconVisible: speedIcon, savedSpeed: self.savedCodexSpeed(),
-                                                 verifiedVoiceSpeed: verifiedSpeed)
+                                                 verifiedVoiceSpeed: verifiedSpeed, speedButtonLayout: indicator?.layout)
                 } else {
                     selection = nil
                 }

@@ -141,18 +141,33 @@ enum CodexUI {
         CodexComposerFocus.input(in: conversation)
     }
 
-    /// Whether the composer's model button shows Codex's Fast/Ultrafast icon, read from its few children on each poll.
-    ///
-    /// Measured on desktop 26.1027: `AXPopUpButton "GPT-6.1 Sol High"` holds `AXImage` with DOM class
-    /// `_ModelPickerTriggerInlineModeIcon_1sfbj_2` only while a faster tier is on. The icon has no title, so this cannot tell
-    /// Fast from Ultrafast; Codex 26.1103 also marks the Fast SVG aria-hidden, so
-    /// absence is not proof of Standard. `ResponseSpeedMemory.displayedSpeed` uses the saved Fast choice. Codex's feature-flagged "daybreak" indicator uses
-    /// the same class but replaces the speed icon while shown, so it would read as a faster tier.
+    /// Keep the exposed-image check used by Voice independent of display estimates.
     static func showsSpeedIcon(_ modelButton: AXUIElement) -> Bool {
-        AX.children(modelButton).contains { child in
-            AX.role(child) == kAXImageRole as String
-                && ((AX.attribute(child, "AXDOMClassList") as [String]?) ?? []).contains { $0.contains("ModelPickerTriggerInlineModeIcon") } // Match the CSS module's base name; its hash suffix changes between Codex builds.
+        speedIndicator(modelButton, measureLayout: false).image
+    }
+
+    /// The closed model button can expose just the model, space and effort
+    /// even while showing a bolt. Stay within that button on the existing poll.
+    static func speedIndicator(_ button: AXUIElement, measureLayout: Bool) -> (image: Bool, layout: SpeedButtonLayout?) {
+        let children = AX.children(button)
+        var textOnly = true
+        for child in children {
+            let role = AX.role(child)
+            if role != kAXStaticTextRole as String { textOnly = false }
+            if role == kAXImageRole as String {
+                let classes: [String] = AX.attribute(child, "AXDOMClassList") ?? []
+                if classes.contains(where: { $0.contains("ModelPickerTriggerInlineModeIcon") }) { return (true, nil) }
+            }
         }
+        guard measureLayout, !AX.hasQueuedAction, textOnly, children.count == 3,
+              AX.role(button) == kAXPopUpButtonRole as String,
+              AX.attribute(button, kAXExpandedAttribute) as Bool? == false,
+              let separator: String = AX.attribute(children[1], kAXValueAttribute),
+              !separator.isEmpty, separator.allSatisfy(\.isWhitespace),
+              let frame = CodexWindowTracker.axFrame(button), !AX.hasQueuedAction,
+              let first = CodexWindowTracker.axFrame(children[0]),
+              let last = CodexWindowTracker.axFrame(children[2]) else { return (false, nil) }
+        return (false, SpeedButtonLayout(button: frame, firstLabel: first, lastLabel: last))
     }
 
     /// H Chat supplies the title uniquely bound to the active thread UUID. A second
