@@ -136,8 +136,12 @@ final class UnpinController {
         return !repeating && key == 35 && flags.intersection(modifiers) == [.maskCommand, .maskAlternate]
     }
 
-    // Older Mouse builds already navigated after sending the key. During a
-    // staggered update let them finish their own action once. — GPT-6.3 Astra
+    // Only Mouse 542–551 switched chats itself. Both earlier and newer
+    // versions send Codex the shortcut alone. — GPT-6.3 Astra
+    static func mouseNavigatesAfterUnpin(build: Int) -> Bool {
+        (542...551).contains(build)
+    }
+
     static func legacySender(_ source: pid_t) -> Bool {
         guard source > 0, let app = NSRunningApplication(processIdentifier: source),
               app.bundleIdentifier == "com.ethan.agentic-mouse" else { return false }
@@ -147,7 +151,7 @@ final class UnpinController {
               let data = try? Data(contentsOf: url),
               let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
               let build = info["CFBundleVersion"] as? String, let number = Int(build) else { return true }
-        return number < 552
+        return mouseNavigatesAfterUnpin(build: number)
     }
 
     @MainActor private func handle(_ type: CGEventType, _ event: CGEvent) {

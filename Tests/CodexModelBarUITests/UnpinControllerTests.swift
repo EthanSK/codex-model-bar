@@ -4,6 +4,17 @@ import XCTest
 @testable import CodexModelBar
 
 @MainActor final class UnpinControllerTests: XCTestCase {
+    func testOnlyMouseBuildsWithTheirOwnNavigationSuppressTheSwitch() {
+        for build in [532, 541, 552, 553] {
+            XCTAssertFalse(UnpinController.mouseNavigatesAfterUnpin(build: build), "Mouse build \(build)")
+        }
+        for build in 542...551 {
+            XCTAssertTrue(UnpinController.mouseNavigatesAfterUnpin(build: build), "Mouse build \(build)")
+        }
+        XCTAssertFalse(UnpinController.legacySender(0))
+        XCTAssertFalse(UnpinController.legacySender(getpid()))
+    }
+
     func testExactShortcutOnly() {
         let chord: CGEventFlags = [.maskCommand, .maskAlternate]
         XCTAssertTrue(UnpinController.isToggle(key: 35, flags: chord, repeating: false))
