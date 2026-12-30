@@ -35,6 +35,10 @@ For local agent installs, follow the canonical [temporary-staging rule](/Users/e
 
 ## Use
 
+**Open the chat above after unpinning** is on by default. With Codex in front, unpin the open chat in the sidebar or press Option-Command-P. Model Bar opens the pinned chat above it, wrapping from the top to the last pin. With no pins left, the chat stays open. Pinning a chat or unpinning another row leaves your selection alone. You can turn this off in **Settings → General** or the toolbar’s right-click menu.
+
+The same shortcut works from Agentic Mouse and the Wand. Update Agentic Mouse to build 552 or newer for the Model Bar setting to control them. Older builds handle their own jumps. Model Bar observes input addressed to Codex and checks the active account’s pin order and open chat locally, read-only. It never changes a pin or sends a message.
+
 For keyboard scrolling, install [Agentic Mouse](https://ethansk.github.io/agentic-mouse/). It handles the shortcut and its settings in every app, including Codex and Agent Flow.
 
 Clicking chat text focuses that pane's input, in the main or side chat. If the input already has focus, Model Bar puts the cursor at the end without moving focus away. On the first click on message text, Model Bar lets the macOS double-click interval finish so it can recognise a selection before moving the caret. Click directly in the input to type or paste immediately. Blank space keeps its usual timing. Buttons, links and other editors keep their normal behaviour.

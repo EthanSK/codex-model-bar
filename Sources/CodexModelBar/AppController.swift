@@ -43,6 +43,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     private let reasoningSwitcher = ReasoningSwitcher()
     private let speedSwitcher = SpeedSwitcher()
     private let composerOutline = ComposerOutline()
+    private let unpin: UnpinController
+
+    init(unpin: UnpinController = UnpinController()) {
+        self.unpin = unpin
+        super.init()
+    }
+
     private let paneClickFocus = PaneClickFocusController()
     private lazy var voiceSpeedCommand = VoiceSpeedCommand { [weak self] request, reply in
         guard let self else { reply(VoiceSpeedReceipt(request, reason: "bar-unavailable")); return }
@@ -122,6 +129,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         }
         watcher.onFocusedWindowChange = { [weak self] in self?.tracker.fullScan() }
         tracker.onChange = { [weak self] snapshot in self?.layout(for: snapshot) }
+        unpin.start()
         tracker.start() // The former guessed click resolver stays removed; PaneClickFocusController now requires the live Conversation proof from Agent Flow's helper (task 01a250e2-0e71-7581-9664-340fb0c2b7e3).
         paneClickFocus.onHighlightWait = { [weak self] bounds, deadline in
             guard let self, let id = self.tracker.snapshot.focusedWindowID,
@@ -151,6 +159,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     private func layout(for snapshot: CodexWindowTracker.Snapshot) {
         watcher.update(pid: snapshot.codexIsFrontmost ? snapshot.codexPID : nil, models: allModels)
         composerOutline.update(for: snapshot)
+        unpin.update(snapshot)
 
         let shownWindows = snapshot.shouldShowToolbar ? snapshot.taskWindows.filter { !$0.isMostlyCovered } : [] // A covered window's bar hides; it would otherwise float over the window hiding it (Ethan's multi-window default, Claude session 1b5d58ef).
         var shownWindowIDs = Set<CGWindowID>()
@@ -544,6 +553,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         if !trusted && prompt { AX.requestTrust() }
         guard trusted != lastTrusted else { return }
         lastTrusted = trusted
+        unpin.update(tracker.snapshot)
         if trusted {
             barViews.forEach { $0.showStatus(nil) }
             watcher.refreshSoon()
@@ -641,6 +651,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         login.target = self
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(login)
+        let unpinItem = NSMenuItem(title: SettingsRow.unpin.title, action: #selector(toggleUnpinNavigation), keyEquivalent: "")
+        unpinItem.target = self
+        unpinItem.state = unpin.isEnabled ? .on : .off
+        unpinItem.toolTip = SettingsRow.unpinHelp
+        menu.addItem(unpinItem)
 
         let quit = NSMenuItem(title: SettingsRow.quit.title, action: #selector(quit), keyEquivalent: "")
         quit.target = self
@@ -784,6 +799,18 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         refreshSettings()
     }
 
+    @objc private func toggleUnpinNavigation() {
+        setUnpinNavigation(!unpin.isEnabled)
+    }
+
+    private func setUnpinNavigation(_ enabled: Bool) {
+        unpin.setEnabled(enabled)
+        unpin.update(tracker.snapshot)
+        refreshSettings()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) { unpin.stop() }
+
     @objc private func togglePaneClickFocus() {
         paneClickFocus.setEnabled(!paneClickFocus.isEnabled)
         refreshSettings()
@@ -834,18 +861,19 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         MainActor.assumeIsolated { settingsWindow?.settings.refresh() }
     }
 
-    private func settingsSnapshot() -> ModelBarSettingsSnapshot {
+    func settingsSnapshot() -> ModelBarSettingsSnapshot {
         ModelBarSettingsSnapshot(models: allModels, hiddenModelIDs: Preferences.hiddenModelIDs,
             outline: composerOutline.style, checksAutomatically: updater?.automaticChecks ?? false,
             downloadsAutomatically: updater?.automaticDownloads ?? false, canCheckForUpdates: updater?.canCheck ?? false,
             hasUpdater: updater != nil, hasSetupInProgress: hasClaudeSetupInProgress,
-            opensAtLogin: SMAppService.mainApp.status == .enabled, focusesInputOnChatClick: paneClickFocus.isEnabled,
+            opensAtLogin: SMAppService.mainApp.status == .enabled, opensPreviousChat: unpin.isEnabled,
+            focusesInputOnChatClick: paneClickFocus.isEnabled,
             hasPaneClickFocus: paneClickFocus.ownsCodexFocus, selectionReturn: paneClickFocus.selectionReturn,
             canShowToolbar: settingsToolbar != nil)
     }
 
     /// Both entry points change their existing owner, then read back the confirmed value. — GPT-6.1 Sol
-    @MainActor private func performSettingsAction(_ action: ModelBarSettingsAction) throws {
+    @MainActor func performSettingsAction(_ action: ModelBarSettingsAction) throws {
         switch action {
         case let .showModel(id, shown): setModel(id, isShown: shown)
         case .refreshModels: refreshModels()
@@ -862,6 +890,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         case .showToolbar: revealToolbar(settingsToolbar)
         case .quit: quit()
         case let .selectionReturn(choice): paneClickFocus.setSelectionReturn(choice)
+        case let .openPreviousChat(enabled): setUnpinNavigation(enabled)
         case let .focusInputOnChatClick(enabled): paneClickFocus.setEnabled(enabled)
         }
     }

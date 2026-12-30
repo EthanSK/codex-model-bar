@@ -14,6 +14,7 @@ struct ModelBarSettingsSnapshot: Equatable {
     var hasUpdater = false
     var hasSetupInProgress = false
     var opensAtLogin = false
+    var opensPreviousChat = true
     var focusesInputOnChatClick = false
     var hasPaneClickFocus = false
     var selectionReturn = PaneClickFocus.SelectionReturn.initial
@@ -22,6 +23,7 @@ struct ModelBarSettingsSnapshot: Equatable {
 
 /// Settings actions deliberately exclude model selection, speed changes, draft editing and Send. — GPT-6.1 Sol
 enum ModelBarSettingsAction: Equatable {
+    case openPreviousChat(Bool)
     case showModel(String, Bool)
     case refreshModels, setupClaude, setupGemini
     case selectionReturn(PaneClickFocus.SelectionReturn)
@@ -182,13 +184,15 @@ enum SettingsPage: CaseIterable, Identifiable {
 
 /// The same titles identify native controls in the right-click menu. — GPT-6.3 Astra
 enum SettingsRow: Hashable {
-    case login, checks, downloads, update, showToolbar, quit
+    static let unpinHelp = "When you unpin the open chat, go to the pinned chat above it. From the top, go to the last pin."
+    case login, unpin, checks, downloads, update, showToolbar, quit
     case model(id: String, title: String), refresh, claude, gemini
     case clickFocus, selectionReturn, outline, color, thickness, glow
 
     var title: String {
         switch self {
         case .login: "Open at login"
+        case .unpin: "Open the chat above after unpinning"
         case .checks: "Check for updates automatically"
         case .downloads: "Download updates automatically"
         case .update: "Check for updates…"
@@ -211,7 +215,7 @@ enum SettingsRow: Hashable {
 extension ModelBarSettingsSnapshot {
     func rows(in group: SettingsPage.Group) -> [SettingsRow] {
         switch group {
-        case .general: [.login]
+        case .general: [.login, .unpin]
         case .updates: [.checks, .downloads, .update]
         case .app: [.showToolbar, .quit]
         case .models: models.filter { !$0.hidden }.map { .model(id: $0.id, title: $0.displayName) }
@@ -270,6 +274,9 @@ struct ModelBarSettingsView: View {
         switch item {
         case .login:
             Toggle(item.title, isOn: binding(\.opensAtLogin, action: ModelBarSettingsAction.openAtLogin))
+        case .unpin:
+            Toggle(item.title, isOn: binding(\.opensPreviousChat, action: ModelBarSettingsAction.openPreviousChat))
+                .help(SettingsRow.unpinHelp)
         case .clickFocus:
             Toggle(item.title, isOn: binding(\.focusesInputOnChatClick, action: ModelBarSettingsAction.focusInputOnChatClick))
                 .disabled(!state.hasPaneClickFocus)

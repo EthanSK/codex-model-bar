@@ -1199,10 +1199,10 @@ final class PaneClickFocusController {
     }
 
     /// One Codex focus writer per user, like the old helper's SingleInstance (helper_runtime.py 174–193): an exclusive, non-blocking flock in Model Bar's own Application Support folder. The OS releases it when the returned handle closes or the process exits; failing to get it never touches the owner. — Claude Opus 5.5
-    static func writerLock(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> FileHandle? {
+    static func writerLock(home: URL = FileManager.default.homeDirectoryForCurrentUser, filename: String = "pane-focus.lock") -> FileHandle? {
         let folder = home.appendingPathComponent("Library/Application Support/Codex Model Bar", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let descriptor = open(folder.appendingPathComponent("pane-focus.lock").path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        let descriptor = open(folder.appendingPathComponent(filename).path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else { return nil }
         guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else { close(descriptor); return nil }
         fchmod(descriptor, 0o600) // As the old lock: owner-only even if an earlier file had wider permissions.
