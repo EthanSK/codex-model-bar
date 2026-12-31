@@ -44,6 +44,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     private let speedSwitcher = SpeedSwitcher()
     private let composerOutline = ComposerOutline()
     private let unpin: UnpinController
+    private let pinNotifications = CodexPinNotifications()
 
     init(unpin: UnpinController = UnpinController()) {
         self.unpin = unpin
@@ -131,6 +132,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         watcher.onFocusedWindowChange = { [weak self] in self?.tracker.fullScan() }
         tracker.onChange = { [weak self] snapshot in self?.layout(for: snapshot) }
         unpin.start()
+        pinNotifications.start()
         tracker.start() // The former guessed click resolver stays removed; PaneClickFocusController now requires the live Conversation proof from Agent Flow's helper (task 01a250e2-0e71-7581-9664-340fb0c2b7e3).
         paneClickFocus.onHighlightWait = { [weak self] bounds, deadline in
             guard let self, let id = self.tracker.snapshot.focusedWindowID,
@@ -810,7 +812,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         refreshSettings()
     }
 
-    func applicationWillTerminate(_ notification: Notification) { unpin.stop() }
+    func applicationWillTerminate(_ notification: Notification) {
+        pinNotifications.stop()
+        unpin.stop()
+    }
 
     @objc private func togglePaneClickFocus() {
         paneClickFocus.setEnabled(!paneClickFocus.isEnabled)

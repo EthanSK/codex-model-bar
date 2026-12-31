@@ -35,6 +35,8 @@ For local agent installs, follow the canonical [temporary-staging rule](/Users/e
 
 ## Use
 
+**Pin and unpin notifications** show the chat name in a silent macOS banner. Click the banner to open that chat. Model Bar watches for changes to the active account’s saved pins, including changes from an agent. Reordering pins stays quiet.
+
 **Open the chat above after unpinning** is on by default. With Codex in front, unpin the open chat in the sidebar or press Option-Command-P. Model Bar opens the pinned chat above it, wrapping from the top to the last pin. With no pins left, the chat stays open. Pinning a chat or unpinning another row leaves your selection alone. You can turn this off in **Settings → General** or the toolbar’s right-click menu.
 
 The same shortcut works from Agentic Mouse and the Wand. Update Agentic Mouse to build 552 or newer for the Model Bar setting to control them. Older builds handle their own jumps. Model Bar observes input addressed to Codex and checks the active account’s pin order and open chat locally, read-only. It never changes a pin or sends a message.

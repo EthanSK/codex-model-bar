@@ -2,6 +2,7 @@
 // Model Bar owns the follow-up for all manual unpins. Mouse and Wand only send
 // the regular Codex shortcut. Their panel can close immediately. — GPT-6.3 Astra
 import AppKit
+import CodexNativeControls
 import OSLog
 import SQLite3
 
@@ -14,40 +15,14 @@ struct CodexPinnedChatRoute: Equatable, Sendable {
     let selected: UUID
 
     static func link(to id: UUID) -> URL? {
-        URL(string: "codex://threads/\(id.uuidString.lowercased())")
+        CodexChatNotice.link(to: id)
     }
 
-    /// Read one consistent snapshot for the active account. The legacy
-    /// global JSON and inactive owners can retain older pin orders.
-    static func read(from file: URL = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".codex/.codex-global-state.sqlite")) -> Self? {
-        var database: OpaquePointer?
-        let result = sqlite3_open_v2(file.path, &database, SQLITE_OPEN_READONLY, nil)
-        defer { if let database { sqlite3_close(database) } }
-        guard result == SQLITE_OK, let database else { return nil }
-        let sql = """
-            SELECT pins.scope, pins.value, CASE json_type(route.value)
-                WHEN 'object' THEN json_extract(route.value, '$.route')
-                WHEN 'text' THEN json_extract(route.value, '$') END
-            FROM settings AS active
-            JOIN settings AS pins ON pins.scope = 'electron-owner-atoms:' || json_extract(active.value, '$')
-                AND pins.key = 'app-server-pinned-thread-order-v1'
-            JOIN settings AS route ON route.scope = pins.scope AND route.key = 'desktop-last-route-v1'
-            WHERE active.scope = 'global' AND active.key = 'electron-renderer-content-owner'
-            """
-        var statement: OpaquePointer?
-        defer { sqlite3_finalize(statement) }
-        guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK,
-              sqlite3_step(statement) == SQLITE_ROW,
-              let scope = sqlite3_column_text(statement, 0),
-              let order = sqlite3_column_text(statement, 1),
-              let path = sqlite3_column_text(statement, 2) else { return nil }
-        let route = String(cString: path)
-        guard route.hasPrefix("/local/"),
-              let selected = UUID(uuidString: String(route.dropFirst("/local/".count))),
-              let pins = try? JSONDecoder().decode([UUID].self, from: Data(String(cString: order).utf8)),
-              Set(pins).count == pins.count else { return nil }
-        return Self(owner: String(cString: scope), pins: pins, selected: selected)
+    static func read(from file: URL = CodexPinSnapshot.stateFile) -> Self? {
+        guard let snapshot = CodexPinSnapshot.read(from: file),
+              let route = snapshot.route, route.hasPrefix("/local/"),
+              let selected = UUID(uuidString: String(route.dropFirst("/local/".count))) else { return nil }
+        return Self(owner: snapshot.owner, pins: snapshot.pins, selected: selected)
     }
 
     enum Decision: Equatable {
@@ -128,5 +103,45 @@ struct CodexPinnedChatRoute: Equatable, Sendable {
             }
         }
         Self.log.notice("Timed out waiting for Codex to change the pin")
+    }
+}
+
+/// A pin can change while another chat or even the welcome page is open.
+/// Navigation alone needs a selected local chat. — GPT-6.3 Astra
+struct CodexPinSnapshot: Equatable, Sendable {
+    static let stateFile = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".codex/.codex-global-state.sqlite")
+    let owner: String
+    let pins: [UUID]
+    let route: String?
+
+    /// Read one consistent snapshot for the active account. The legacy
+    /// global JSON and inactive owners can retain older pin orders.
+    static func read(from file: URL = stateFile, busyMilliseconds: Int32 = 0) -> Self? {
+        var database: OpaquePointer?
+        let result = sqlite3_open_v2(file.path, &database, SQLITE_OPEN_READONLY, nil)
+        defer { if let database { sqlite3_close(database) } }
+        guard result == SQLITE_OK, let database else { return nil }
+        sqlite3_busy_timeout(database, busyMilliseconds)
+        let sql = """
+            SELECT pins.scope, pins.value, CASE WHEN json_valid(route.value) THEN CASE json_type(route.value)
+                WHEN 'object' THEN json_extract(route.value, '$.route')
+                WHEN 'text' THEN json_extract(route.value, '$') END END
+            FROM settings AS active
+            JOIN settings AS pins ON pins.scope = 'electron-owner-atoms:' || json_extract(active.value, '$')
+                AND pins.key = 'app-server-pinned-thread-order-v1'
+            LEFT JOIN settings AS route ON route.scope = pins.scope AND route.key = 'desktop-last-route-v1'
+            WHERE active.scope = 'global' AND active.key = 'electron-renderer-content-owner'
+            """
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK,
+              sqlite3_step(statement) == SQLITE_ROW,
+              let scope = sqlite3_column_text(statement, 0),
+              let order = sqlite3_column_text(statement, 1),
+              let pins = try? JSONDecoder().decode([UUID].self, from: Data(String(cString: order).utf8)),
+              Set(pins).count == pins.count else { return nil }
+        let route = sqlite3_column_text(statement, 2).map { String(cString: $0) }
+        return Self(owner: String(cString: scope), pins: pins, route: route)
     }
 }
