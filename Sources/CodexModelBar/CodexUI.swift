@@ -96,11 +96,10 @@ enum CodexUI {
         var unpairedFocusedComposer: AXUIElement?
         var outlineInputs: [(input: AXUIElement, path: [AXUIElement])] = []
         let result = resolver.locate(in: window, focused: focused, previousComposer: previousComposer, onScannedInput: { input, path, paired in
-            guard paired || path.last.map({ CodexComposerFocus.isKnownComposerContainer(AX.attribute($0, "AXDOMClassList") ?? []) }) == true else { return }
+            guard paired || ComposerOutline.hasComposerBody(input) else { return }
             outlineInputs.append((input, path))
         }) { input in
-            guard let parent = AX.parent(input),
-                  CodexComposerFocus.isKnownComposerContainer(AX.attribute(parent, "AXDOMClassList") ?? []) else { return }
+            guard ComposerOutline.hasComposerBody(input) else { return }
             unpairedFocusedComposer = input // Reuse the existing completed window scan; this display hint never becomes an action's paired composer.
         }
         if interrupted {

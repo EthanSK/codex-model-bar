@@ -190,6 +190,7 @@ final class PaneClickFocusController {
     private var countdownRevision: UInt?
     var onHighlightWait: ((CGRect, TimeInterval) -> Void)?
     var onHighlightEnd: (() -> Void)?
+    var onFocusChange: (() -> Void)?
 
     private func clearCountdown() {
         guard countdownRevision != nil else { return }
@@ -336,7 +337,14 @@ final class PaneClickFocusController {
                               flowStopRevision: nil, pressedAt: down.timestamp,
                               releasedAt: Request.pressTime(timestamp: event.timestamp, receivedAt: uptime),
                               selection: selectionReturn)
-        guard request.shouldReturnFocus else { return } // No AX lookup, countdown or caret write for “Keep selected”.
+        // A click can change the native whole-chat border without moving the
+        // caret. Refresh the display even for Keep selected and direct clicks.
+        // Never pass a guessed destination. Found and fixed by GPT-6.3 Astra.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.revision == request.revision else { return }
+            self.onFocusChange?()
+        }
+        guard request.shouldReturnFocus else { return }
         if request.highlight {
             // Keep distributed IPC off the mouse tap. A newer click cancels the query as well as the write.
             DispatchQueue.main.async { [weak self] in
@@ -431,7 +439,7 @@ final class PaneClickFocusController {
             let hit = self.hitTest(request.point)
             let clicked = hit.flatMap { node in
                 initial.sample(started: clickStarted, now: uptime, retryIfCurrent: { canRetry("hit-path") }) {
-                    self.path(node, pid: request.pid, started: clickStarted)
+                    self.path(node, pid: request.pid, started: clickStarted, stopAtPane: true)
                 }
             }
             if !initial.retried, attempt < 3 && (hit == nil || clicked?.proof.needsHitRetest == true) {
@@ -447,7 +455,7 @@ final class PaneClickFocusController {
             let sample = initial.sample(started: focusStarted, now: uptime, retryIfCurrent: { canRetry("focus") }) { () -> ReadPath? in
                 if focused == nil { focused = self.read(app, kAXFocusedUIElementAttribute, until: focusStarted + FocusRead.budget) }
                 guard let focused else { return nil }
-                return self.path(focused, pid: request.pid, focusedIn: app, started: focusStarted)
+                return self.path(focused, pid: request.pid, focusedIn: app, started: focusStarted, stopAtPane: true)
             }
             guard let focus = sample else { self.traceSkip("initial-focus-unavailable", request: request); return }
             guard focus.proof.isStable, CFEqual(clicked.window, focus.window) else { // The focus sample's own final recheck replaces the separate same-focus read here.
@@ -624,7 +632,7 @@ final class PaneClickFocusController {
             if action == .proveConversation || request.retriedConversation != nil {
                 let started = retryDeadline.map { $0 - FocusRead.budget } ?? now
                 guard request.retriedConversation.map({ CFEqual($0, initial) }) != false,
-                      let fresh = self.path(initial, pid: request.pid, focusedIn: app, started: started),
+                      let fresh = self.path(initial, pid: request.pid, focusedIn: app, started: started, stopAtPane: true),
                       CFEqual(fresh.window, window), self.isCurrent(request),
                       Self.focusedConversation(fresh.proof, plan: plan, window: CFHash(window)) else {
                     self.traceSkip("conversation-unproven-after-retry", request: request); return
@@ -685,7 +693,7 @@ final class PaneClickFocusController {
 
     private func freshConversation(initial: AXUIElement, request: Request, plan: PaneClickFocus.Plan, window: AXUIElement) -> AXUIElement? {
         func matching(_ candidate: AXUIElement) -> AXUIElement? {
-            guard let path = self.path(candidate, pid: request.pid), CFEqual(path.window, window),
+            guard let path = self.path(candidate, pid: request.pid, stopAtPane: true), CFEqual(path.window, window),
                   let index = path.proof.conversationIndex(matching: plan, window: CFHash(window)) else { return nil }
             return path.elements[index]
         }
@@ -735,6 +743,10 @@ final class PaneClickFocusController {
         guard isCurrent(request) else { return }
         let actual = focused(application(target.pid))
         if let actual, CFEqual(actual, target.input), sameWindow(target.input, target.window) {
+            // Codex can omit its focus notification. Ask for a fresh read,
+            // including after Agent Flow, recovery and app return. No retry
+            // of the focus write. Found and fixed by GPT-6.3 Astra.
+            DispatchQueue.main.async { [weak self] in self?.onFocusChange?() }
             success(); return
         }
         let remaining = until - ProcessInfo.processInfo.systemUptime
@@ -1000,7 +1012,7 @@ final class PaneClickFocusController {
         return app
     }
 
-    /// The old helper's bounded ancestor sample (inspector.py AXReader.sample 208–300). Every read shares the 0.75 s budget through `read`. A cycle makes the path unusable. A spent budget, missing parent or the 48-node limit leaves a partial path, which stays usable because its window is known (pane_model.py usable_path 71–76). With `focusedIn` it is the focus sample: only its leaf gets editable evidence, and the app's focus is rechecked in the reserved last 100 ms. `freshConversation` deliberately ignores `isStable`, because the click already proved that Conversation. — Claude Opus 5.5
+    /// The old helper's bounded ancestor sample (inspector.py AXReader.sample 208–300). Every read shares the 0.75 s budget. A cycle makes the path unusable. A spent budget, missing parent or the 48-node limit leaves a partial path, which stays usable because its window is known (pane_model.py usable_path 71–76). With `focusedIn` it is the focus sample: only its leaf gets editable evidence, and the app's focus is rechecked in the reserved last 100 ms. `freshConversation` deliberately ignores `isStable`, because the click already proved that Conversation. — Claude Opus 5.5, GPT-6.3 Astra
     private func path(_ element: AXUIElement, pid: pid_t, focusedIn app: AXUIElement? = nil,
                       started: TimeInterval = ProcessInfo.processInfo.systemUptime, stopAtPane: Bool = false,
                       knownWindow: AXUIElement? = nil) -> ReadPath? {
@@ -1015,8 +1027,8 @@ final class PaneClickFocusController {
         for _ in 0..<48 {
             guard let node = next, ProcessInfo.processInfo.systemUptime < deadline else { break } // Partial evidence, not a failure (pane_model.py PARTIAL_READ_ERRORS).
             guard !elements.contains(where: { CFEqual($0, node) }) else { isStable = false; break } // "Ancestor cycle" is fatal, never partial evidence (inspector.py 255–258).
-            let role: String = read(node, kAXRoleAttribute, until: deadline) ?? ""
-            let subrole: String = read(node, kAXSubroleAttribute, until: deadline) ?? ""
+            guard let step = ancestryStep(node, until: deadline) else { return nil }
+            let role = step.role, subrole = step.subrole
             let conversation = subrole == "AXLandmarkRegion" && read(node, kAXDescriptionAttribute, until: deadline) == "Conversation" // A description is read only for a landmark region (inspector.py 263–266).
             sawConversation = sawConversation || conversation
             let editable: Bool? = app != nil && elements.isEmpty ? self.editable(node, role: role, until: deadline) : nil // Only the focus leaf carries editable evidence (inspector.py 270–271); no plan reads any other node's.
@@ -1028,14 +1040,14 @@ final class PaneClickFocusController {
                                                isConversation: conversation, isMainContent: classes.contains("@container/app-shell-main-content"),
                                                isEditable: editable,
                                                isFocused: app != nil && elements.count == 1 ? read(node, kAXFocusedAttribute, until: deadline) : nil)) // The old reader needs the leaf's own focus proof before a coarse hit may borrow its Conversation. — GPT-6.1 Sol
-            // Stop needs only the first pane marker above the focused Conversation.
-            // Keep time for verifying the editor. Found and fixed by GPT-6.3 Astra.
+            // Clicks and Stop use the first pane marker above the Conversation.
+            // Leave the remaining time for verification. Found and fixed by GPT-6.3 Astra.
             if stopAtPane, windowFrame != nil, sawConversation, PaneClickFocus.Path.pane(in: evidence) != nil { break }
             if role == kAXWindowRole as String {
                 if window == nil { window = node; windowFrame = frame(node, until: deadline) } // An unreadable leaf AXWindow may still be recovered from its actual window ancestor, as in the original reader. — GPT-6.1 Sol
                 break
             }
-            next = read(node, kAXParentAttribute, until: deadline)
+            next = step.parent
         }
         if let app { // The focus recheck keeps its reserved 100 ms even after the walk spent its budget (inspector.py 209–213, 289–296).
             guard let check: AXUIElement = read(app, kAXFocusedUIElementAttribute, until: deadline + 0.1) else { return nil }
@@ -1044,6 +1056,23 @@ final class PaneClickFocusController {
         guard let window, let windowFrame else { return nil }
         return ReadPath(elements: elements, window: window,
                         proof: PaneClickFocus.Path(nodes: evidence, window: CFHash(window), windowFrame: windowFrame, isStable: isStable && !evidence.isEmpty))
+    }
+
+    /// One native round trip instead of three per ancestor keeps long chat
+    /// clicks within their original deadline. Never step past an unreadable
+    /// role, which might be a button. Found and fixed by GPT-6.3 Astra.
+    private func ancestryStep(_ node: AXUIElement, until deadline: TimeInterval)
+        -> (role: String, subrole: String, parent: AXUIElement?)? {
+        let remaining = deadline - ProcessInfo.processInfo.systemUptime
+        guard remaining > 0 else { return nil }
+        AXUIElementSetMessagingTimeout(node, Float(min(FocusRead.attributeLimit, remaining)))
+        let keys = [kAXRoleAttribute, kAXSubroleAttribute, kAXParentAttribute] as CFArray
+        var result: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(node, keys, [], &result) == .success,
+              let fields = result as? [AnyObject], fields.count == 3,
+              let role = fields[0] as? String, !role.isEmpty else { return nil }
+        let parent = CFGetTypeID(fields[2]) == AXUIElementGetTypeID() ? (fields[2] as! AXUIElement) : nil
+        return (role, fields[1] as? String ?? "", parent)
     }
 
     /// One budgeted attribute read, as AXReader.copy (inspector.py 120–133): min(40 ms, time left), and no read once the budget is spent. Each fresh reference gets its own limit, since the hit test no longer leaves a process-wide one behind. — Claude Opus 5.5
@@ -1078,7 +1107,8 @@ final class PaneClickFocusController {
               let bounds = frame(input), PaneClickFocus.isInside(bounds, outer: plan.frame),
               (AX.attribute(input, kAXEnabledAttribute) as Bool?) == true,
               (AX.attribute(input, "AXHidden") as Bool?) != true, selectionLength(input) == 0,
-              let fresh = path(input, pid: request.pid, started: request.finish?.sampleStart ?? ProcessInfo.processInfo.systemUptime),
+              let fresh = path(input, pid: request.pid, started: request.finish?.sampleStart ?? ProcessInfo.processInfo.systemUptime,
+                               stopAtPane: true),
               CFEqual(fresh.window, window),
               let index = Self.confirmedAncestor(in: fresh.proof, plan: plan, window: CFHash(window)),
               CFEqual(fresh.elements[index], region), isCurrent(request) else { return nil }

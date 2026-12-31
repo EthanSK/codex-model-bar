@@ -6,6 +6,69 @@ import CodexNativeControls
 @testable import CodexModelBar
 
 final class ComposerOutlineTests: XCTestCase {
+    func testFocusInterruptsTranscriptScanEvenWithAPollWaitingAndOnlyNewestReadDraws() {
+        let scanStarted = expectation(description: "Background scan began")
+        let delivered = expectation(description: "Most recent editor wins")
+        let release = DispatchSemaphore(value: 0)
+        let queue = ComposerOutline.OutlineReads<String>()
+        AX.queue.async {
+            scanStarted.fulfill()
+            _ = release.wait(timeout: .now() + 2)
+            XCTAssertTrue(AX.hasQueuedAction)
+        }
+        wait(for: [scanStarted], timeout: 2)
+        queue.request(focusChanged: false, read: { "old timer" }) { _ in XCTFail("Stale poll") }
+        for i in 0..<100 {
+            queue.request(focusChanged: true, read: {
+                XCTAssertTrue(i == 0 || i == 99, "Intermediate notifications must coalesce")
+                return i == 99 ? "side" : "main"
+            }) { value in
+                XCTAssertEqual(value, "side")
+                delivered.fulfill()
+            }
+        }
+        release.signal()
+        wait(for: [delivered], timeout: 2)
+        XCTAssertFalse(AX.hasQueuedAction)
+    }
+
+    func testClickBehindFocusUpdateRunsFirstWithoutLosingTheOutline() {
+        let queue = ComposerOutline.OutlineReads<String>()
+        let delivered = expectation(description: "Focus sampled after the queued action")
+        let release = DispatchSemaphore(value: 0)
+        AX.queue.async { _ = release.wait(timeout: .now() + 2) }
+        var focused = "main"
+        queue.request(focusChanged: true, read: { focused }) { value in
+            XCTAssertEqual(value, "side")
+            delivered.fulfill()
+        }
+        AX.enqueueAction { focused = "side" }
+        release.signal()
+        wait(for: [delivered], timeout: 2)
+    }
+
+    func testOldWindowCannotPaintOrHideAfterReentryAndTimersNeverInterruptDiscovery() {
+        let started = expectation(description: "Reading old window")
+        let release = DispatchSemaphore(value: 0)
+        let delivered = expectation(description: "New window")
+        let queue = ComposerOutline.OutlineReads<Int>()
+        queue.request(focusChanged: true, read: {
+            started.fulfill()
+            _ = release.wait(timeout: .now() + 2)
+            return 1
+        }) { _ in XCTFail("Old read survived window change") }
+        wait(for: [started], timeout: 2)
+        queue.request(focusChanged: true, read: { XCTFail("Queued read survived"); return 1 }) { _ in }
+        queue.invalidate()
+        queue.request(focusChanged: true, read: { 2 }) { window in
+            XCTAssertEqual(window, 2)
+            queue.request(focusChanged: false, read: { 3 }) { _ in delivered.fulfill() }
+            XCTAssertFalse(AX.hasQueuedAction)
+        }
+        release.signal()
+        wait(for: [delivered], timeout: 2)
+    }
+
     func testTwoWindowHistoryOnlyLearnsFromActualFocusAndDiscardsClosedWindows() {
         var history = ComposerOutline.PasteHistory<String>()
         history.update(pid: 1, visible: [10, 20])
@@ -219,6 +282,23 @@ final class ComposerOutlineTests: XCTestCase {
         XCTAssertEqual(container([scroll, wrapper]), 0)
         XCTAssertEqual(container([scroll, ["Conversation"], body]), 0)
         XCTAssertEqual(container([["overflow-y-auto"], body]), 0)
+    }
+
+    func testFirstWindowWithOnlyAnEditorFocusFlagAndScrollFrame() {
+        let nodes = ["window": ["web"], "web": ["body"], "body": ["frame"], "frame": ["input"]]
+        let parents = ["input": "frame", "frame": "body", "body": "web", "web": "window"]
+        let classes = ["frame": ["Frame-current", "overflow-y-auto"], "body": ["ComposerLayoutBody-current"]]
+        let locator = ComposerLocator<String>(children: { nodes[$0] ?? [] }, parent: { parents[$0] },
+            isTextArea: { $0 == "input" }, isModelButton: { _ in false }, equals: ==,
+            hasKeyboardFocus: { $0 == "input" }, isWebArea: { $0 == "web" })
+        var displayed: String?
+        let action = locator.locate(in: "window", focused: nil, previousComposer: nil) { input in
+            let container = ComposerOutline.outlineContainer(of: input, parent: { parents[$0] }, classes: { classes[$0] ?? [] })
+            guard CodexComposerFocus.isKnownComposerContainer(container?.classes ?? []) else { return }
+            displayed = locator.focusedInput(in: "window", focused: input, hasComposerContainerProof: true)
+        }
+        XCTAssertEqual(displayed, "input")
+        XCTAssertNil(action, "Drawing the ring must not authorise a model action")
     }
 
     func testOversizeEditorDoesNotAdoptAnUnrelatedOrStaleParent() {

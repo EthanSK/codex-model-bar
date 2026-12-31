@@ -48,7 +48,7 @@ public enum CodexComposerFocus {
         return inputLocator.regionlessInput(pairedComposer, in: window, focused: focused)
     }
 
-    /// Display-only lookup before model controls mount; the caller supplies this exact input's measured native composer-container proof. Existing action lookup is unchanged. — GPT-6.1 Sol
+    /// Display-only lookup before model controls mount; the caller supplies this exact input's measured native composer-container proof, including known scroll wrappers. Existing action lookup is unchanged. — GPT-6.1 Sol, GPT-6.3 Astra
     public static func focusedInput(in window: AXUIElement, containerProvenComposer: AXUIElement) -> AXUIElement? {
         var pid: pid_t = 0
         guard AXUIElementGetPid(window, &pid) == .success else { return nil }

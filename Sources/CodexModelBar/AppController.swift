@@ -125,8 +125,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         }
         watcher.onFocusChange = { [weak self] in
             self?.barViews.forEach { $0.cancelReasoningPreview() }
-            self?.composerOutline.refresh()
+            self?.composerOutline.refresh(focusChanged: true)
         }
+        paneClickFocus.onFocusChange = { [weak self] in self?.composerOutline.refresh(focusChanged: true) }
         watcher.onFocusedWindowChange = { [weak self] in self?.tracker.fullScan() }
         tracker.onChange = { [weak self] snapshot in self?.layout(for: snapshot) }
         unpin.start()
@@ -157,8 +158,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
 
     /// Positions or hides one bar per Codex window for the latest tracker snapshot.
     private func layout(for snapshot: CodexWindowTracker.Snapshot) {
-        watcher.update(pid: snapshot.codexIsFrontmost ? snapshot.codexPID : nil, models: allModels)
         composerOutline.update(for: snapshot)
+        watcher.update(pid: snapshot.codexIsFrontmost ? snapshot.codexPID : nil, models: allModels)
         unpin.update(snapshot)
 
         let shownWindows = snapshot.shouldShowToolbar ? snapshot.taskWindows.filter { !$0.isMostlyCovered } : [] // A covered window's bar hides; it would otherwise float over the window hiding it (Ethan's multi-window default, Claude session 1b5d58ef).

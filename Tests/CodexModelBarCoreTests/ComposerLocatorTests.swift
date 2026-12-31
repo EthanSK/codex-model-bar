@@ -330,6 +330,23 @@ final class ComposerLocatorTests: XCTestCase {
                      "With a Conversation the existing pane route decides")
     }
 
+    func testFocusChangeInterruptsBeforeAnotherTranscriptNodeOrPairingPass() {
+        let rows = (0..<32).map { "row\($0)" }
+        var visited = [String]()
+        var pairing = false
+        var focusChanged = false
+        let locator = ComposerLocator<String>(children: { node in
+            visited.append(node)
+            if node == "row0" { focusChanged = true }
+            return node == "window" ? ["model"] + rows : []
+        }, parent: { _ in pairing = true; return "window" },
+           isTextArea: { _ in false }, isModelButton: { $0 == "model" }, equals: ==,
+           isInterrupted: { focusChanged })
+        XCTAssertNil(locator.locate(in: "window", focused: nil, previousComposer: nil))
+        XCTAssertEqual(visited, ["window", "model", "row0"])
+        XCTAssertFalse(pairing)
+    }
+
     func testInterruptedWalkStopsEarlyAndClaimsNothing() {
         var reads = 0
         var interrupt = false
@@ -348,7 +365,7 @@ final class ComposerLocatorTests: XCTestCase {
         reads = 0
         interrupt = true // A queued user action arrived while the background poll was walking.
         XCTAssertNil(locator.locate(in: "window", focused: nil, previousComposer: nil))
-        XCTAssertLessThan(reads, 40, "The walk must stop within one 32-node check, not finish the window")
+        XCTAssertEqual(reads, 0, "A queued action must win before reading even the first node")
     }
 
     func testSpeedRemembersOnlyAnAttachedPaneWhenANativePickerOwnsFocus() {

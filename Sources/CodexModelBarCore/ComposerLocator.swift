@@ -56,9 +56,14 @@ public struct ComposerLocator<Node> {
         let scan = matching(in: root, limit: 30_000, maxMatches: Int.max, capturePaths: true) {
             isModelButton($0) || isTextArea($0)
         }
+        // A partial walk used to start another pass for each button it had
+        // already seen, keeping the blue outline waiting even after yielding.
+        // Found and fixed by GPT-6.3 Astra.
+        guard !isInterrupted() else { return nil }
         let buttons = scan.nodes.filter(isModelButton)
         let inputs = scan.nodes.filter(isTextArea)
         let candidates = buttons.compactMap { pair($0, in: root) }
+        guard !isInterrupted() else { return nil }
         // Display only. Keep the actual window paths even if Chromium flattens
         // AXParent. A partial scan cannot establish a sole input. — GPT-6.3 Astra
         if scan.complete, let onScannedInput {
@@ -147,7 +152,7 @@ public struct ComposerLocator<Node> {
         for _ in 0..<40 {
             if equals(node, root) { return foundComposerContext ? focused : nil }
             foundComposerContext = foundComposerContext || isConversationRegion(node)
-                || (hasComposerContainerProof && !equals(node, focused)) // Display-only callers can prove this exact input's immediate composer container before model controls mount. Still check later inputs inside that container, the reciprocal window path and embedded web areas. Model-control delay found by Claude Opus 5.5. Fixed by GPT-6.1 Sol.
+                || (hasComposerContainerProof && !equals(node, focused)) // Display-only callers can prove this exact input's composer body before model controls mount. Still check later inputs beside the editor, the reciprocal window path and embedded web areas. Model-control delay found by Claude Opus 5.5. Fixed by GPT-6.1 Sol.
             if isWebArea(node) { webAreas += 1 }
             guard webAreas <= 1, let ancestor = parent(node), !equals(ancestor, node) else { return nil }
             let siblings = children(ancestor)
@@ -218,7 +223,7 @@ public struct ComposerLocator<Node> {
     private func pair(_ button: Node, in root: Node) -> Located? {
         var ancestor = button
         for _ in 0..<6 {
-            guard let next = parent(ancestor), !equals(next, ancestor) else { return nil }
+            guard !isInterrupted(), let next = parent(ancestor), !equals(next, ancestor) else { return nil }
             ancestor = next
             let scan = matching(in: ancestor, limit: 400, maxMatches: 2, predicate: isTextArea)
             if scan.nodes.count > 1 { diagnostic("pair=multiple-inputs"); return nil }
@@ -235,7 +240,7 @@ public struct ComposerLocator<Node> {
         var current = node
         for _ in 0..<40 {
             if equals(current, root) { return true }
-            guard let next = parent(current), !equals(next, current) else {
+            guard !isInterrupted(), let next = parent(current), !equals(next, current) else {
                 diagnostic("path=missing-parent")
                 return false
             }
@@ -252,7 +257,7 @@ public struct ComposerLocator<Node> {
         var visited = 0
         while let (node, path, insideWebArea) = stack.popLast() {
             visited += 1
-            guard visited <= limit, visited % 32 != 0 || !isInterrupted() else { return (result, paths, false, visited - 1) } // An interrupted walk reports itself incomplete, like the node-limit stop; checking every 32 nodes keeps the lock reads negligible.
+            guard visited <= limit, !isInterrupted() else { return (result, paths, false, visited - 1) }
             let webArea = isWebArea(node)
             if webArea && insideWebArea { continue } // Embedded browser pages cannot own the Codex composer; do not traverse their potentially huge or misleading control trees.
             if predicate(node) {

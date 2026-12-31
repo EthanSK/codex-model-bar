@@ -143,7 +143,17 @@ final class CurrentModelWatcher {
         let voiceReadback = self.voiceReadback
         AX.queue.async { [weak self] in
             guard let self else { return }
-            if AX.hasQueuedAction { DispatchQueue.main.async { self.inFlight = false }; return } // A queued action runs next; this poll's pre-walk reads held a quick reasoning flick ~130 ms until its release cancelled it (2026-10-29 19:07:40). The timer polls again shortly.
+            if AX.hasQueuedAction {
+                // Keep the newest focus notification when the old poll yields
+                // before it even starts. Found and fixed by GPT-6.3 Astra.
+                DispatchQueue.main.async {
+                    self.inFlight = false
+                    let retry = self.forcePending || self.revision != requestRevision
+                    self.forcePending = false
+                    if retry { self.poll(force: true) }
+                }
+                return
+            }
             let selection: CurrentSelection?
             var windowBounds: CGRect?
             if let reader = self.customReader {

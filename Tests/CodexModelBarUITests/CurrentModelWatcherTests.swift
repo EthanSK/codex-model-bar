@@ -3,6 +3,24 @@ import XCTest
 import CodexModelBarCore
 
 final class CurrentModelWatcherTests: XCTestCase {
+    func testFocusChangeWhileFirstPollIsQueuedStillForcesDiscovery() {
+        let ready = expectation(description: "Read next focus")
+        let release = DispatchSemaphore(value: 0)
+        AX.queue.async { _ = release.wait(timeout: .now() + 2) }
+        let watcher = CurrentModelWatcher(readSelection: { _, _, forced in
+            XCTAssertTrue(forced)
+            return (CurrentSelection(modelID: "new", effort: "high"), nil)
+        }, isTrusted: { true }, observesFocus: false)
+        watcher.onChange = { _, _ in ready.fulfill() }
+        let models = [CodexModel(id: "new", displayName: "New")]
+        watcher.update(pid: 101, models: models)
+        AX.enqueueAction {}
+        watcher.refreshSoon()
+        release.signal()
+        wait(for: [ready], timeout: 2)
+        watcher.update(pid: nil, models: models)
+    }
+
     func testQueuedClickCannotFlashTheGlobalDefaultDuringARead() {
         let complete = CurrentSelection(modelID: "astra", effort: "xhigh", speedIconVisible: false,
                                         savedSpeed: .standard, speedButtonLayout: .inlineIcon)

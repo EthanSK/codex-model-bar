@@ -19,9 +19,7 @@ final class ComposerOutline: NSObject {
     private var drawnSource: PasteSource?
     private var trackedKeyboardOwnerPID: pid_t? // Logs a keyboard handoff once, rather than on every geometry read.
     private var timer: Timer?
-    private var readInFlight = false
-    private var readPending = false
-    private var readRevision = 0 // Bumped by stopWatching, like the model watcher's revision, so a read that started before Codex lost the foreground can't draw after Codex comes back.
+    private let reads = OutlineReads<FocusRead>()
     private var lastReadMiss: String?
 
     private enum FocusRead {
@@ -42,7 +40,7 @@ final class ComposerOutline: NSObject {
                        visible: snapshot.codexIsFrontmost ? snapshot.taskWindows.map(\.id) : [])
         let windowChanged = self.snapshot.focusedWindowID != snapshot.focusedWindowID
         if windowChanged {
-            readRevision += 1
+            reads.invalidate()
             trackedInput = nil
             hide(reason: "focused-window-changed")
         }
@@ -52,66 +50,110 @@ final class ComposerOutline: NSObject {
             return
         }
         if let composerBounds, !snapshot.canOutline(composerBounds) { hide(reason: "window-covered-or-unavailable") }
-        if composerBounds != nil || (windowChanged && timer != nil) { refresh() } // Immediately check the new window or follow the old one during a drag.
+        if timer != nil && (windowChanged || composerBounds != nil) { refresh(focusChanged: windowChanged) } // Immediately check the new window or follow the old one during a drag.
         guard timer == nil else { return }
         let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in self?.refresh() } // Composer growth while typing sends no focus notification. Runs only while Codex is frontmost, like the model watcher's poll.
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
-        refresh()
+        refresh(focusChanged: true)
     }
 
     /// Reads Codex's own focused composer. Its focus notifications move the outline as soon as focus does. — Claude Opus 5.5; GPT-6.1 Sol
-    func refresh() {
+    func refresh(focusChanged: Bool = false) {
         guard style.isShown, snapshot.codexIsFrontmost, let pid = snapshot.codexPID, AX.isTrusted else { return }
-        guard !readInFlight else { readPending = true; return }
-        readInFlight = true
         let trackedInput = self.trackedInput
         let lastFocused = history.input(in: snapshot.focusedWindowID)
-        let requestRevision = readRevision
-        AX.queue.async { [weak self] in
-            let yielded = AX.hasQueuedAction // A queued toolbar or Agentic Mouse action runs next; the timer reads again shortly, as the model watcher's poll does.
-            let read = yielded ? FocusRead.missing("yielded-to-action") : Self.focusedComposer(pid: pid, trackedInput: trackedInput, lastFocused: lastFocused)
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.readInFlight = false
-                if !yielded, self.style.isShown, self.snapshot.codexIsFrontmost, self.snapshot.codexPID == pid { // The tracker may have hidden the outline while this read waited behind other Accessibility work.
-                    if self.readRevision != requestRevision || NSWorkspace.shared.frontmostApplication?.processIdentifier != pid { // This read's frontmost check ran earlier on AX.queue. If Ethan switched apps since, the snapshot above changes only on the tracker's next activation notification or 33 ms tick, so recheck live right before drawing, as ModelSwitcher does before acting; otherwise the ring could flash over the other app (review of Codex chat 01a250e2-0e71-7581-9664-340fb0c2b7e3). Found by GPT-6.1 Sol. Fixed by Claude Opus 5.5.
-                        if case .found = read { Log.info("composer-outline dropped-read reason=codex-left-during-read") } // Shows the drop in real use; bounded by app switches that land during a read.
-                        self.hide(reason: "codex-left-during-read")
+        reads.request(focusChanged: focusChanged, read: {
+            Self.focusedComposer(pid: pid, trackedInput: trackedInput, lastFocused: lastFocused)
+        }) { [weak self] read in
+            guard let self, self.style.isShown, self.snapshot.codexIsFrontmost, self.snapshot.codexPID == pid else { return }
+            // Recheck just before drawing. The tracker may not have seen an
+            // app switch yet. Found by GPT-6.1 Sol. Fixed by Claude Opus 5.5.
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+                if case .found = read { Log.info("composer-outline dropped-read reason=codex-left-during-read") }
+                self.hide(reason: "codex-left-during-read")
+                return
+            }
+            switch read {
+            case let .found(input, bounds, owner, source):
+                let previousInput = self.drawnInput
+                self.trackedInput = source == .focused ? input : nil
+                self.lastReadMiss = nil
+                if self.snapshot.canOutline(bounds) {
+                    self.history.observe(input, source: source, in: self.snapshot.focusedWindowID)
+                    if self.trackedKeyboardOwnerPID != owner || self.drawnSource != source || previousInput.map({ CFEqual($0, input) }) != true {
+                        Log.selection?.record("outline=\(source.rawValue) input-hash=\(CFHash(input))")
+                        Log.info("composer-outline target keyboard-owner=\(owner.map(String.init) ?? "unknown-native-input-focus") codex-pid=\(pid) input-hash=\(CFHash(input)) frame=\(bounds) source=\(source.rawValue)") // Only ownership or input changes are logged; no draft text is read. An absent native property is not a fabricated Codex keyboard-owner claim.
+                    }
+                    self.drawnInput = input
+                    self.drawnSource = source
+                    self.trackedKeyboardOwnerPID = owner
+                    self.show(around: bounds, sameInput: previousInput.map { CFEqual($0, input) } == true)
+                } else {
+                    self.hide(reason: "window-covered-or-unavailable")
+                }
+            case let .missing(reason):
+                self.trackedInput = nil
+                if self.lastReadMiss != reason {
+                    self.lastReadMiss = reason
+                    Log.info("composer-outline unavailable cause=\(reason)") // Log a changed miss even before the first panel exists; no repeated 5 Hz messages or chat/draft text. Found by Claude Opus 5.5. Fixed by GPT-6.1 Sol.
+                }
+                self.hide(reason: "no-focused-composer")
+            }
+        }
+    }
+
+    /// A change of focus can land while a 200 ms poll is waiting behind a long
+    /// transcript scan. Let the scan yield to the new read just as it would to
+    /// a click. A timer tick never interrupts discovery. Only the latest focus
+    /// may draw, hide or teach paste history. Found and fixed by GPT-6.3 Astra.
+    final class OutlineReads<Result> {
+        private var revision = 0
+        private var polling = false
+        private var followingFocus = false
+        private var latest: (() -> Void)?
+
+        func request(focusChanged: Bool, read: @escaping () -> Result, deliver: @escaping (Result) -> Void) {
+            if focusChanged {
+                revision &+= 1
+                if followingFocus {
+                    latest = { [weak self] in self?.request(focusChanged: true, read: read, deliver: deliver) }
+                    return
+                }
+                followingFocus = true
+            } else {
+                guard !polling, !followingFocus else { return }
+                polling = true
+            }
+            let ticket = revision
+            let work = { [weak self] in
+                let result = AX.hasQueuedAction ? nil : read()
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    if focusChanged {
+                        self.followingFocus = false
+                        let again = self.latest
+                        self.latest = nil
+                        again?()
                     } else {
-                        switch read {
-                        case let .found(input, bounds, owner, source):
-                            let previousInput = self.drawnInput
-                            self.trackedInput = source == .focused ? input : nil
-                            self.lastReadMiss = nil
-                            if self.snapshot.canOutline(bounds) {
-                                self.history.observe(input, source: source, in: self.snapshot.focusedWindowID)
-                                if self.trackedKeyboardOwnerPID != owner || self.drawnSource != source || previousInput.map({ CFEqual($0, input) }) != true {
-                                    Log.selection?.record("outline=\(source.rawValue) input-hash=\(CFHash(input))")
-                                    Log.info("composer-outline target keyboard-owner=\(owner.map(String.init) ?? "unknown-native-input-focus") codex-pid=\(pid) input-hash=\(CFHash(input)) frame=\(bounds) source=\(source.rawValue)") // Only ownership or input changes are logged; no draft text is read. An absent native property is not a fabricated Codex keyboard-owner claim.
-                                }
-                                self.drawnInput = input
-                                self.drawnSource = source
-                                self.trackedKeyboardOwnerPID = owner
-                                self.show(around: bounds, sameInput: previousInput.map { CFEqual($0, input) } == true)
-                            } else {
-                                self.hide(reason: "window-covered-or-unavailable")
-                            }
-                        case let .missing(reason):
-                            self.trackedInput = nil
-                            if self.lastReadMiss != reason {
-                                self.lastReadMiss = reason
-                                Log.info("composer-outline unavailable cause=\(reason)") // Log a changed miss even before the first panel exists; no repeated 5 Hz messages or chat/draft text. Found by Claude Opus 5.5. Fixed by GPT-6.1 Sol.
-                            }
-                            self.hide(reason: "no-focused-composer")
-                        }
+                        self.polling = false
+                    }
+                    guard self.revision == ticket else { return }
+                    if let result { deliver(result) }
+                    else if focusChanged {
+                        // A waiting control wins. Keep one ordinary read behind
+                        // it without replaying input. Found and fixed by GPT-6.3 Astra.
+                        self.request(focusChanged: false, read: read, deliver: deliver)
                     }
                 }
-                if self.readPending {
-                    self.readPending = false
-                    self.refresh()
-                }
             }
+            if focusChanged { AX.enqueueAction(work) }
+            else { AX.queue.async { work() } }
+        }
+
+        func invalidate() {
+            revision &+= 1
+            latest = nil
         }
     }
 
@@ -167,7 +209,7 @@ final class ComposerOutline: NSObject {
     }
 
     private func stopWatching(reason: String) {
-        readRevision += 1
+        reads.invalidate()
         timer?.invalidate()
         timer = nil
         trackedInput = nil
@@ -241,15 +283,13 @@ final class ComposerOutline: NSObject {
                   let inputWindow: AXUIElement = AX.attribute(trackedInput, kAXWindowAttribute), CFEqual(window, inputWindow) {
             input = trackedInput // The same proven input still has native focus in the current window. Avoid repeating its ancestor walk every200ms merely because Chromium keeps omitting the app-level property.
         } else {
-            if let focused, AX.role(focused) == kAXTextAreaRole as String, let parent = AX.parent(focused) {
-                let classes: [String] = AX.attribute(parent, "AXDOMClassList") ?? []
-                hasContainerProof = CodexComposerFocus.isKnownComposerContainer(classes)
+            if let focused, AX.role(focused) == kAXTextAreaRole as String {
+                hasContainerProof = hasComposerBody(focused)
             }
             input = AX.focusedWindow(pid: pid).flatMap {
                 if focused == nil {
                     guard let candidate = CodexUI.pairedComposer(in: $0) ?? CodexUI.unpairedFocusedComposer(in: $0),
-                          let parent = AX.parent(candidate),
-                          CodexComposerFocus.isKnownComposerContainer(AX.attribute(parent, "AXDOMClassList") ?? []) else { return nil }
+                          hasComposerBody(candidate) else { return nil }
                     hasContainerProof = true
                     return CodexComposerFocus.focusedInput(in: $0, containerProvenComposer: candidate) // A completed scan and fresh AXFocused/window path identify the real first-open input without focusing it or waiting for model controls.
                 }
@@ -280,7 +320,7 @@ final class ComposerOutline: NSObject {
 
     private static func geometry(_ input: AXUIElement, owner: pid_t?, source: PasteSource) -> FocusRead {
         guard let inputBounds = CodexWindowTracker.axFrame(input) else { return .missing("input-frame-unavailable") }
-        let container = outlineContainer(of: input, parent: AX.parent, classes: { AX.attribute($0, "AXDOMClassList") ?? [] })
+        let container = outlineContainer(of: input)
         let bounds = visibleComposerBounds(inputBounds: inputBounds, parentBounds: container.flatMap { CodexWindowTracker.axFrame($0.element) },
                                            parentClasses: container?.classes ?? [])
         return .found(input: input, composerBounds: bounds, keyboardOwnerPID: owner, source: source)
@@ -335,7 +375,7 @@ final class ComposerOutline: NSObject {
                   let frame = CodexWindowTracker.axFrame(candidate.input), !frame.isEmpty,
                   let parent = AX.parent(candidate.input),
                   candidate.path.last.map({ CFEqual($0, parent) }) == true ||
-                    CodexComposerFocus.isKnownComposerContainer(AX.attribute(parent, "AXDOMClassList") ?? []) else { return false }
+                    hasComposerBody(candidate.input) else { return false }
             return true
         }
         guard live.contains(where: { $0.path.contains(where: { CFEqual($0, focused) }) }) else { return nil }
@@ -353,8 +393,21 @@ final class ComposerOutline: NSObject {
         return chosen.map { ($0.input.input, $0.source) }
     }
 
+    /// A new window can expose only the editor's own focus flag, with a scroll
+    /// frame between it and the composer. Use the same two recognised wrappers
+    /// as drawing. Still require live focus and window attachment separately.
+    /// Found and fixed by GPT-6.3 Astra.
+    static func hasComposerBody(_ input: AXUIElement) -> Bool {
+        guard let container = outlineContainer(of: input) else { return false }
+        return CodexComposerFocus.isKnownComposerContainer(container.classes)
+    }
+
+    private static func outlineContainer(of input: AXUIElement) -> (element: AXUIElement, classes: [String])? {
+        outlineContainer(of: input, parent: AX.parent, classes: { AX.attribute($0, "AXDOMClassList") ?? [] })
+    }
+
     /// Chromium may expose the scrolling frame or input wrapper between the editor and its painted body.
-    /// Walk only those two layout layers for drawing. This never establishes focus or authorises input. — GPT-6.3 Astra
+    /// Walk only those two layout layers for display. This never establishes focus or authorises input. — GPT-6.3 Astra
     static func outlineContainer<Element>(of input: Element, parent: (Element) -> Element?, classes: (Element) -> [String])
         -> (element: Element, classes: [String])? {
         guard let direct = parent(input) else { return nil }
